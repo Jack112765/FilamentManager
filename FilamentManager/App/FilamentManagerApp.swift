@@ -10,7 +10,11 @@ struct FilamentManagerApp: App {
 #endif
 
     init() {
+#if DEBUG
         isUITesting = ProcessInfo.processInfo.arguments.contains("-ui-testing")
+#else
+        isUITesting = false
+#endif
         do {
             _dependencies = State(
                 initialValue: try isUITesting

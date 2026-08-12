@@ -13,6 +13,7 @@ final class PrintJobImportCoordinator {
     private var currentStart: Date?
     private var currentKey: String?
     private var currentFilename: String?
+    private var capturedSlotSpoolIDs: [Int: UUID]?
 
     var currentSnapshot: PrinterSnapshot?
     var lastError: String?
@@ -74,6 +75,7 @@ final class PrintJobImportCoordinator {
                 filename: snapshot.filename,
                 startedAt: snapshot.receivedAt
             )
+            capturedSlotSpoolIDs = try captureStartBindings(for: snapshot)
         }
         guard let currentStart, let currentKey else { return }
         _ = try jobs.upsertJob(
@@ -100,14 +102,14 @@ final class PrintJobImportCoordinator {
             return
         }
 
-        let bindings = try slots.assignments()
         let spools = try inventory.activeSpools()
-        let bindingSnapshots = bindings.compactMap { assignment -> SlotBindingSnapshot? in
-            guard let spoolID = assignment.spoolID,
-                  let spool = spools.first(where: { $0.id == spoolID })
+        let bindingSnapshots: [SlotBindingSnapshot] = (capturedSlotSpoolIDs ?? [:]).compactMap {
+            element -> SlotBindingSnapshot? in
+            let (slotIndex, spoolID) = element
+            guard let spool = spools.first(where: { $0.id == spoolID })
             else { return nil }
             return SlotBindingSnapshot(
-                slotIndex: assignment.slotIndex,
+                slotIndex: slotIndex,
                 spoolID: spoolID,
                 remainingWeightG: spool.remainingWeightG
             )
@@ -177,7 +179,7 @@ final class PrintJobImportCoordinator {
                     try jobs.addUsage(
                         jobID: job.id,
                         slotIndex: usage.slotIndex,
-                        spoolID: bindings.first(where: { $0.slotIndex == usage.slotIndex })?.spoolID,
+                        spoolID: capturedSlotSpoolIDs?[usage.slotIndex],
                         estimatedWeightG: usage.weightG,
                         state: .pending
                     )
@@ -187,6 +189,18 @@ final class PrintJobImportCoordinator {
         currentKey = nil
         currentStart = nil
         currentFilename = nil
+        capturedSlotSpoolIDs = nil
+    }
+
+    private func captureStartBindings(for snapshot: PrinterSnapshot) throws -> [Int: UUID]? {
+        let progressIsNearStart = snapshot.progress.map { $0 <= 0.02 } ?? true
+        guard progressIsNearStart, snapshot.printDurationSeconds <= 5 else { return nil }
+
+        return try slots.assignments().reduce(into: [:]) { result, assignment in
+            if let spoolID = assignment.spoolID {
+                result[assignment.slotIndex] = spoolID
+            }
+        }
     }
 
     private func draft(

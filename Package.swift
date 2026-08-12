@@ -28,6 +28,7 @@ let package = Package(
             path: "FilamentManager/FilamentManagerTests",
             sources: [
                 "Domain/DomainRulesTests.swift",
+                "Domain/FilamentColorPresetTests.swift",
                 "LANSync/SyncCoreTests.swift",
                 "K2Integration/MoonrakerCoreTests.swift"
             ]

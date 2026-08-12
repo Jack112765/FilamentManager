@@ -20,16 +20,16 @@ final class CoreFlowsUITests: XCTestCase {
         brand.tap()
         brand.typeText("CFS")
 
-        let blackPreset = app.buttons["color-preset-black"]
-        XCTAssertTrue(blackPreset.waitForExistence(timeout: 3))
-        blackPreset.tap()
+        let redPreset = app.buttons["color-preset-red"]
+        XCTAssertTrue(redPreset.waitForExistence(timeout: 3))
+        redPreset.tap()
 
         let save = app.buttons["save-spool"]
         XCTAssertTrue(save.isEnabled)
         save.tap()
 
         XCTAssertTrue(app.staticTexts["CFS"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["PLA · 黑色"].exists)
+        XCTAssertTrue(app.staticTexts["PLA · 红色"].exists)
     }
 
     private func launchApp() -> XCUIApplication {

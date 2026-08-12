@@ -60,16 +60,61 @@ struct PrintJobImportCoordinatorTests {
         #expect(first.remainingWeightG == 990)
         #expect(second.remainingWeightG == 980)
     }
+
+    @Test("打印中途换槽仍扣减任务开始时绑定的耗材")
+    func usesBindingsCapturedWhenPrintingStarts() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let original = try inventory.createSpool(.spool(color: "原卷"), operationID: UUID())
+        let replacement = try inventory.createSpool(.spool(color: "替换卷"), operationID: UUID())
+        let slots = CFSSlotService(context: container.mainContext)
+        try slots.assign(spoolID: original.id, to: 0, operationID: UUID())
+        let coordinator = PrintJobImportCoordinator(
+            printerID: UUID(),
+            jobs: JobRepository(context: container.mainContext),
+            inventory: inventory,
+            slots: slots
+        )
+
+        coordinator.process(.printingSample)
+        try slots.assign(spoolID: replacement.id, to: 0, operationID: UUID())
+        coordinator.process(.completedWithVerifiedSlot)
+
+        #expect(original.remainingWeightG == 990)
+        #expect(replacement.remainingWeightG == 1_000)
+    }
+
+    @Test("中途才观察到打印时不自动扣减")
+    func requiresConfirmationWhenStartBindingsAreUnknown() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let spool = try inventory.createSpool(.spool(color: "黑"), operationID: UUID())
+        let slots = CFSSlotService(context: container.mainContext)
+        try slots.assign(spoolID: spool.id, to: 0, operationID: UUID())
+        let jobs = JobRepository(context: container.mainContext)
+        let coordinator = PrintJobImportCoordinator(
+            printerID: UUID(),
+            jobs: jobs,
+            inventory: inventory,
+            slots: slots
+        )
+
+        coordinator.process(.midPrintSample)
+        coordinator.process(.completedWithVerifiedSlot)
+
+        #expect(spool.remainingWeightG == 1_000)
+        #expect(try jobs.recentJobs().first?.importState == .pendingConfirmation)
+    }
 }
 
 private extension PrinterSnapshot {
     static let printingSample = PrinterSnapshot(
         filename: "multicolor.gcode",
         status: .printing,
-        totalDurationSeconds: 10,
-        printDurationSeconds: 8,
-        filamentUsedMM: 500,
-        progress: 0.1,
+        totalDurationSeconds: 1,
+        printDurationSeconds: 1,
+        filamentUsedMM: 50,
+        progress: 0.01,
         receivedAt: Date(timeIntervalSince1970: 100),
         verifiedPerSlotUsage: []
     )
@@ -83,6 +128,28 @@ private extension PrinterSnapshot {
         progress: 1,
         receivedAt: Date(timeIntervalSince1970: 200),
         verifiedPerSlotUsage: []
+    )
+
+    static let midPrintSample = PrinterSnapshot(
+        filename: "multicolor.gcode",
+        status: .printing,
+        totalDurationSeconds: 60,
+        printDurationSeconds: 50,
+        filamentUsedMM: 3_000,
+        progress: 0.5,
+        receivedAt: Date(timeIntervalSince1970: 150),
+        verifiedPerSlotUsage: []
+    )
+
+    static let completedWithVerifiedSlot = PrinterSnapshot(
+        filename: "multicolor.gcode",
+        status: .complete,
+        totalDurationSeconds: 100,
+        printDurationSeconds: 90,
+        filamentUsedMM: 6_000,
+        progress: 1,
+        receivedAt: Date(timeIntervalSince1970: 200),
+        verifiedPerSlotUsage: [SlotUsage(slotIndex: 0, weightG: 10)]
     )
 }
 
@@ -104,4 +171,3 @@ private extension SpoolDraft {
         )
     }
 }
-
