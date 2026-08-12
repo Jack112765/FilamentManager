@@ -95,6 +95,55 @@ struct PersistenceTests {
         #expect(usages.first?.deductionState == .applied)
     }
 
+    @Test("暂存多卷关联不会扣库存并会替换已移除的分配")
+    func savesPendingAllocationsWithoutDeduction() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let firstSpool = try inventory.createSpool(.sample, operationID: UUID())
+        var secondDraft = SpoolDraft.sample
+        secondDraft.colorName = "红色"
+        secondDraft.colorHex = "#FF0000"
+        let secondSpool = try inventory.createSpool(secondDraft, operationID: UUID())
+        let job = try jobs.upsertJob(.sample, operationID: UUID())
+
+        try jobs.savePendingAllocations(
+            jobID: job.id,
+            mode: .multi,
+            allocations: [
+                FilamentAllocation(slotIndex: 0, spoolID: firstSpool.id, weightG: 12),
+                FilamentAllocation(slotIndex: 1, spoolID: secondSpool.id, weightG: 8)
+            ]
+        )
+
+        let firstSave = try jobs.usages(jobID: job.id)
+        #expect(firstSpool.remainingWeightG == 800)
+        #expect(secondSpool.remainingWeightG == 800)
+        #expect(job.colorMode == .multi)
+        #expect(firstSave.map(\.slotIndex) == [0, 1])
+        #expect(firstSave.map(\.deductionState) == [.pending, .pending])
+        #expect(firstSave[0].id == StableUUID.make(
+            namespace: "job-filament-usage",
+            value: "\(job.id.uuidString.lowercased()):0"
+        ))
+
+        try jobs.savePendingAllocations(
+            jobID: job.id,
+            mode: .single,
+            allocations: [
+                FilamentAllocation(slotIndex: 0, spoolID: firstSpool.id, weightG: 15)
+            ]
+        )
+
+        let replacement = try jobs.usages(jobID: job.id)
+        #expect(job.colorMode == .single)
+        #expect(replacement.count == 1)
+        #expect(replacement.first?.spoolID == firstSpool.id)
+        #expect(replacement.first?.estimatedWeightG == 15)
+        #expect(firstSpool.remainingWeightG == 800)
+        #expect(secondSpool.remainingWeightG == 800)
+    }
+
     @Test("确认事务中途失败会回滚库存、用量和任务")
     func confirmedUsageRollsBackOnFailure() throws {
         enum InjectedFailure: Error { case stop }

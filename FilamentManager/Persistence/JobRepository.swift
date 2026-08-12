@@ -111,6 +111,72 @@ final class JobRepository {
             .sorted { $0.slotIndex < $1.slotIndex }
     }
 
+    func normalizedUsages(jobID: UUID) throws -> [JobFilamentUsageModel] {
+        let current = try usages(jobID: jobID)
+        guard !current.contains(where: { $0.slotIndex == 0 }),
+              let legacy = current.first(where: { $0.slotIndex == -1 })
+        else { return current.filter { $0.slotIndex >= 0 } }
+        return [legacy] + current.filter { $0.slotIndex > 0 }
+    }
+
+    func savePendingAllocations(
+        jobID: UUID,
+        mode: PrintColorMode,
+        allocations: [FilamentAllocation]
+    ) throws {
+        if !allocations.isEmpty {
+            try FilamentAllocationValidator.validate(mode: mode, allocations: allocations)
+        }
+        guard let job = try recentJobs().first(where: { $0.id == jobID }) else {
+            throw JobRepositoryError.jobNotFound
+        }
+        guard job.importState == .pendingConfirmation else { return }
+
+        let timestamp = Date.now
+        let allUsages = try context.fetch(FetchDescriptor<JobFilamentUsageModel>())
+            .filter { $0.jobID == jobID }
+        let retainedSlots = Set(allocations.map(\.slotIndex))
+
+        try context.transaction {
+            for usage in allUsages where usage.deletedAt == nil && !retainedSlots.contains(usage.slotIndex) {
+                usage.deletedAt = timestamp
+                usage.updatedAt = timestamp
+                usage.version += 1
+            }
+
+            for allocation in allocations {
+                let usageID = Self.usageID(jobID: jobID, slotIndex: allocation.slotIndex)
+                let storedWeight = try WeightStorage.milligrams(from: allocation.weightG)
+                if let usage = allUsages.first(where: { $0.id == usageID }) {
+                    usage.slotIndex = allocation.slotIndex
+                    usage.spoolID = allocation.spoolID
+                    usage.estimatedWeightMG = storedWeight
+                    usage.confirmedWeightMG = nil
+                    usage.deductionState = .pending
+                    usage.deletedAt = nil
+                    usage.updatedAt = timestamp
+                    usage.version += 1
+                } else {
+                    context.insert(
+                        try JobFilamentUsageModel(
+                            id: usageID,
+                            jobID: jobID,
+                            slotIndex: allocation.slotIndex,
+                            spoolID: allocation.spoolID,
+                            estimatedWeightG: allocation.weightG,
+                            state: .pending
+                        )
+                    )
+                }
+            }
+
+            job.colorMode = mode
+            job.importState = .pendingConfirmation
+            job.updatedAt = timestamp
+            job.version += 1
+        }
+    }
+
     func confirmUsage(
         jobID: UUID,
         spoolID: UUID,
@@ -243,6 +309,13 @@ final class JobRepository {
                 entityID: entityID,
                 baseVersion: version
             )
+        )
+    }
+
+    private static func usageID(jobID: UUID, slotIndex: Int) -> UUID {
+        StableUUID.make(
+            namespace: "job-filament-usage",
+            value: "\(jobID.uuidString.lowercased()):\(slotIndex)"
         )
     }
 }
