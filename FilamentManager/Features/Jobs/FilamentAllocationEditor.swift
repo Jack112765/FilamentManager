@@ -86,6 +86,7 @@ struct FilamentAllocationEditor: View {
     @Bindable var model: FilamentAllocationEditorModel
     let spools: [FilamentSpoolModel]
     let referenceTotalG: Decimal?
+    var referenceTotalLabel: LocalizedStringKey = "截图识别总量"
     @State private var isConfirmingDiscard = false
 
     var body: some View {
@@ -102,7 +103,7 @@ struct FilamentAllocationEditor: View {
             .accessibilityIdentifier("print-color-mode")
 
             if let referenceTotalG {
-                LabeledContent("截图识别总量", value: "\(decimalText(referenceTotalG)) g（仅供参考）")
+                LabeledContent(referenceTotalLabel, value: "\(decimalText(referenceTotalG)) g（仅供参考）")
                     .font(.callout)
             }
 

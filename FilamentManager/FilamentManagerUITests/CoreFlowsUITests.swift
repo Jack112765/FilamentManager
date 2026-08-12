@@ -40,8 +40,31 @@ final class CoreFlowsUITests: XCTestCase {
         jobsTab.tap()
 
         XCTAssertTrue(app.navigationBars["任务"].waitForExistence(timeout: 3))
+        app.buttons["task-actions"].tap()
         XCTAssertTrue(app.buttons["import-task-screenshot"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["点击右上角“导入截图”，从打印任务详情中识别记录。"].exists)
+        XCTAssertTrue(app.staticTexts["点击右上角“添加任务”，可以导入截图或手动添加记录。"].exists)
+    }
+
+    func testTaskScreenOffersManualEntry() {
+        let app = launchApp(arguments: ["-ui-testing-manual-job"])
+
+        let jobsTab = app.tabBars.buttons["任务"]
+        XCTAssertTrue(jobsTab.waitForExistence(timeout: 3))
+        jobsTab.tap()
+
+        let actions = app.buttons["task-actions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 3))
+        actions.tap()
+        let manualEntry = app.buttons["manual-job-entry"]
+        XCTAssertTrue(manualEntry.waitForExistence(timeout: 3))
+        manualEntry.tap()
+
+        XCTAssertTrue(app.navigationBars["手动添加任务"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.textFields["manual-job-name"].exists)
+        XCTAssertTrue(app.buttons["multi-color-mode"].exists)
+        for _ in 0..<5 where !app.buttons["save-manual-job"].exists { app.swipeUp() }
+        XCTAssertTrue(app.buttons["save-manual-job"].exists)
+        XCTAssertTrue(app.buttons["confirm-manual-job"].exists)
     }
 
     func testScreenshotReviewSupportsMultiSpoolAllocation() {

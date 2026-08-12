@@ -20,7 +20,8 @@ struct FilamentManagerApp: App {
                 ? AppDependencies.makeInMemory()
                 : AppDependencies.makeDefault()
 #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-ui-testing-screenshot-review") {
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-screenshot-review")
+                || ProcessInfo.processInfo.arguments.contains("-ui-testing-manual-job") {
                 try Self.seedScreenshotReviewFixture(in: dependencies)
             }
 #endif

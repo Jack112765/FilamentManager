@@ -11,14 +11,17 @@ struct JobsListView: View {
     @State private var recognitionWarning: String?
     @State private var recognitionTask: Task<Void, Never>?
     @State private var screenshotReviewPayload: ScreenshotReviewPayload?
+    @State private var manualJobDraft: ManualPrintJobDraft?
     @State private var screenshotErrorMessage: String?
     @State private var didShowUITestReview = false
     private let syncCoordinator: LANSyncCoordinator
     private let screenshotImporter: ScreenshotTaskImportService
+    private let manualJobEntryService: ManualPrintJobEntryService
 
     init(dependencies: AppDependencies) {
         syncCoordinator = dependencies.syncCoordinator
         screenshotImporter = ScreenshotTaskImportService(jobs: dependencies.jobRepository)
+        manualJobEntryService = ManualPrintJobEntryService(jobs: dependencies.jobRepository)
         _viewModel = State(
             initialValue: JobsViewModel(
                 jobs: dependencies.jobRepository,
@@ -69,22 +72,34 @@ struct JobsListView: View {
                 ContentUnavailableView(
                     "没有打印记录",
                     systemImage: "photo.badge.plus",
-                    description: Text("点击右上角“导入截图”，从打印任务详情中识别记录。")
+                    description: Text("点击右上角“添加任务”，可以导入截图或手动添加记录。")
                 )
             }
         }
         .navigationTitle("任务")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                PhotosPicker(
-                    selection: $selectedScreenshotItems,
-                    maxSelectionCount: 20,
-                    matching: .images
-                ) {
-                    Label("导入截图", systemImage: "photo.badge.plus")
+                Menu {
+                    Button {
+                        manualJobDraft = ManualPrintJobDraft()
+                    } label: {
+                        Label("手动添加任务", systemImage: "square.and.pencil")
+                    }
+                    .accessibilityIdentifier("manual-job-entry")
+
+                    PhotosPicker(
+                        selection: $selectedScreenshotItems,
+                        maxSelectionCount: 20,
+                        matching: .images
+                    ) {
+                        Label("导入任务截图", systemImage: "photo.badge.plus")
+                    }
+                    .disabled(isRecognizingScreenshots)
+                    .accessibilityIdentifier("import-task-screenshot")
+                } label: {
+                    Label("添加任务", systemImage: "plus")
                 }
-                .disabled(isRecognizingScreenshots)
-                .accessibilityIdentifier("import-task-screenshot")
+                .accessibilityIdentifier("task-actions")
             }
         }
         .sheet(item: $selectedJob) { job in
@@ -103,6 +118,16 @@ struct JobsListView: View {
                 warningMessage: payload.warningMessage
             ) { submissions, intent in
                 try screenshotImporter.importSubmissions(submissions, intent: intent)
+                viewModel.refresh()
+            }
+        }
+        .sheet(item: $manualJobDraft) { draft in
+            ManualPrintJobView(draft: draft, spools: viewModel.spools) { draft, state, intent in
+                try manualJobEntryService.submit(
+                    draft: draft,
+                    allocationState: state,
+                    intent: intent
+                )
                 viewModel.refresh()
             }
         }
