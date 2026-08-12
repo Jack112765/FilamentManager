@@ -16,15 +16,44 @@ struct FilamentManagerApp: App {
         isUITesting = false
 #endif
         do {
-            _dependencies = State(
-                initialValue: try isUITesting
-                    ? AppDependencies.makeInMemory()
-                    : AppDependencies.makeDefault()
-            )
+            let dependencies = try isUITesting
+                ? AppDependencies.makeInMemory()
+                : AppDependencies.makeDefault()
+#if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing-screenshot-review") {
+                try Self.seedScreenshotReviewFixture(in: dependencies)
+            }
+#endif
+            _dependencies = State(initialValue: dependencies)
         } catch {
             fatalError("无法创建本地数据库：\(error)")
         }
     }
+
+#if DEBUG
+    private static func seedScreenshotReviewFixture(in dependencies: AppDependencies) throws {
+        let colors = [("黑色", "#111111"), ("红色", "#E53935")]
+        for (index, color) in colors.enumerated() {
+            _ = try dependencies.inventoryRepository.createSpool(
+                SpoolDraft(
+                    brand: "测试耗材 \(index + 1)",
+                    productLine: "PLA",
+                    materialType: .pla,
+                    colorName: color.0,
+                    colorHex: color.1,
+                    diameterMM: 1.75,
+                    densityGPerCM3: 1.24,
+                    nominalNetWeightG: 1_000,
+                    remainingWeightG: 1_000,
+                    emptySpoolWeightG: nil,
+                    lotNumber: "",
+                    notes: ""
+                ),
+                operationID: UUID()
+            )
+        }
+    }
+#endif
 
     var body: some Scene {
         WindowGroup("耗材管家", id: "main") {

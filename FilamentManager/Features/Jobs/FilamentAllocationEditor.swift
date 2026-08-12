@@ -80,8 +80,12 @@ struct FilamentAllocationEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Picker("打印方式", selection: modeBinding) {
-                Text("单色打印").tag(PrintColorMode.single)
-                Text("多色打印").tag(PrintColorMode.multi)
+                Text("单色打印")
+                    .tag(PrintColorMode.single)
+                    .accessibilityIdentifier("single-color-mode")
+                Text("多色打印")
+                    .tag(PrintColorMode.multi)
+                    .accessibilityIdentifier("multi-color-mode")
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("print-color-mode")
@@ -102,9 +106,14 @@ struct FilamentAllocationEditor: View {
             }
 
             HStack {
-                if state.mode == .multi {
+            if state.mode == .multi {
                     Button {
-                        state.addRow()
+                        var updated = state
+                        updated.mode = .multi
+                        if updated.rows.count < 16 {
+                            updated.rows.append(FilamentAllocationDraft())
+                        }
+                        state = updated
                     } label: {
                         Label("添加耗材", systemImage: "plus.circle")
                     }
@@ -120,7 +129,9 @@ struct FilamentAllocationEditor: View {
         .alert("切换为单色打印？", isPresented: $isConfirmingDiscard) {
             Button("取消", role: .cancel) {}
             Button("切换并丢弃其他行", role: .destructive) {
-                state.setMode(.single, discardingExtraRows: true)
+                var updated = state
+                updated.setMode(.single, discardingExtraRows: true)
+                state = updated
             }
         } message: {
             Text("切换后只保留第一卷耗材，其他已填写内容会被移除。")
@@ -131,7 +142,12 @@ struct FilamentAllocationEditor: View {
         Binding(
             get: { state.mode },
             set: { newMode in
-                if !state.setMode(newMode) { isConfirmingDiscard = true }
+                var updated = state
+                if updated.setMode(newMode) {
+                    state = updated
+                } else {
+                    isConfirmingDiscard = true
+                }
             }
         )
     }
@@ -145,7 +161,9 @@ struct FilamentAllocationEditor: View {
                 Spacer()
                 if state.mode == .multi, state.rows.count > 1 {
                     Button(role: .destructive) {
-                        state.removeRow(id: row.id)
+                        var updated = state
+                        updated.removeRow(id: row.id)
+                        state = updated
                     } label: {
                         Image(systemName: "minus.circle")
                     }
@@ -167,6 +185,8 @@ struct FilamentAllocationEditor: View {
         }
         .padding(12)
         .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 12))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("filament-allocation-row-\(index)")
     }
 
     private func availableSpools(for rowID: UUID) -> [FilamentSpoolModel] {

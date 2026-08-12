@@ -3,15 +3,24 @@ import SwiftUI
 struct JobConfirmationView: View {
     let job: PrintJobModel
     let spools: [FilamentSpoolModel]
-    let confirm: (UUID, Decimal) throws -> Void
+    let savePending: (FilamentAllocationEditorState) throws -> Void
+    let confirm: (FilamentAllocationEditorState) throws -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var selectedSpoolID: UUID?
-    @State private var weightText = ""
+    @State private var state: FilamentAllocationEditorState
     @State private var errorMessage: String?
 
-    private var weight: Decimal? {
-        guard let value = Decimal(string: weightText), value >= 0 else { return nil }
-        return value
+    init(
+        job: PrintJobModel,
+        spools: [FilamentSpoolModel],
+        initialState: FilamentAllocationEditorState,
+        savePending: @escaping (FilamentAllocationEditorState) throws -> Void,
+        confirm: @escaping (FilamentAllocationEditorState) throws -> Void
+    ) {
+        self.job = job
+        self.spools = spools
+        self.savePending = savePending
+        self.confirm = confirm
+        _state = State(initialValue: initialState)
     }
 
     var body: some View {
@@ -20,51 +29,74 @@ struct JobConfirmationView: View {
                 Section("任务") {
                     LabeledContent("文件", value: job.filename)
                     LabeledContent(
-                        "估算总用量",
-                        value: job.totalEstimatedWeightG?.formatted(.number) ?? "不可用"
+                        "截图识别总量",
+                        value: job.totalEstimatedWeightG.map {
+                            "\(NSDecimalNumber(decimal: $0).stringValue) g"
+                        } ?? "不可用"
                     )
                 }
+
                 Section("确认实际用量") {
-                    Picker("使用的耗材", selection: $selectedSpoolID) {
-                        Text("请选择").tag(nil as UUID?)
-                        ForEach(spools) { spool in
-                            Text("\(spool.brand) · \(spool.colorName) · \(spool.remainingWeightMG / 1_000) g")
-                                .tag(spool.id as UUID?)
-                        }
-                    }
-                    DecimalField("实际用量（g）", text: $weightText)
+                    FilamentAllocationEditor(
+                        state: $state,
+                        spools: spools,
+                        referenceTotalG: job.totalEstimatedWeightG
+                    )
                 }
-                Text("失败、取消或缺少分槽数据的任务不会自动扣减；只有你确认后才会修改库存。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+
+                Section {
+                    Button {
+                        commitConfirmation()
+                    } label: {
+                        Label("确认并扣减库存", systemImage: "checkmark.circle.fill")
+                    }
+                    .disabled(!state.isReadyForConfirmation)
+                    .accessibilityIdentifier("confirm-job-allocations")
+
+                    Text("只有确认后才会修改库存。每卷克数独立填写，不要求合计等于截图总量。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
-            .navigationTitle("确认打印用量")
+            .navigationTitle("设置任务耗材")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("确认扣减") { commit() }
-                        .disabled(selectedSpoolID == nil || weight == nil)
+                    Button("保存") { commitPending() }
+                        .accessibilityIdentifier("save-job-allocations")
                 }
             }
-            .alert("无法确认", isPresented: .constant(errorMessage != nil)) {
+            .alert(
+                "无法保存",
+                isPresented: Binding(
+                    get: { errorMessage != nil },
+                    set: { if !$0 { errorMessage = nil } }
+                )
+            ) {
                 Button("好") { errorMessage = nil }
             } message: {
                 Text(errorMessage ?? "")
             }
         }
-        .frame(minWidth: 380, minHeight: 420)
-        .onAppear {
-            guard weightText.isEmpty, let estimated = job.totalEstimatedWeightG else { return }
-            weightText = NSDecimalNumber(decimal: estimated).stringValue
+#if os(macOS)
+        .frame(minWidth: 520, minHeight: 620)
+#endif
+    }
+
+    private func commitPending() {
+        do {
+            try savePending(state)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
-    private func commit() {
-        guard let selectedSpoolID, let weight else { return }
+    private func commitConfirmation() {
         do {
-            try confirm(selectedSpoolID, weight)
+            try confirm(state)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

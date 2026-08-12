@@ -10,8 +10,9 @@ struct JobsListView: View {
     @State private var recognitionStatus = ""
     @State private var recognitionWarning: String?
     @State private var recognitionTask: Task<Void, Never>?
-    @State private var isShowingScreenshotReview = false
+    @State private var screenshotReviewPayload: ScreenshotReviewPayload?
     @State private var screenshotErrorMessage: String?
+    @State private var didShowUITestReview = false
     private let syncCoordinator: LANSyncCoordinator
     private let screenshotImporter: ScreenshotTaskImportService
 
@@ -30,7 +31,7 @@ struct JobsListView: View {
         List {
             if let current = viewModel.currentJob {
                 Section("正在打印") {
-                    JobRow(job: current)
+                    JobRow(job: current, usages: viewModel.usages(for: current.id))
                 }
             }
 
@@ -40,7 +41,7 @@ struct JobsListView: View {
                         Button {
                             selectedJob = job
                         } label: {
-                            JobRow(job: job)
+                            JobRow(job: job, usages: viewModel.usages(for: job.id))
                         }
                         .buttonStyle(.plain)
                     }
@@ -50,7 +51,7 @@ struct JobsListView: View {
             if !viewModel.recentJobs.isEmpty {
                 Section("最近任务") {
                     ForEach(viewModel.recentJobs) { job in
-                        JobRow(job: job)
+                        JobRow(job: job, usages: viewModel.usages(for: job.id))
                     }
                 }
             }
@@ -87,17 +88,28 @@ struct JobsListView: View {
             }
         }
         .sheet(item: $selectedJob) { job in
-            JobConfirmationView(job: job, spools: viewModel.spools) { spoolID, weight in
-                try viewModel.confirm(jobID: job.id, spoolID: spoolID, actualWeightG: weight)
-            }
+            JobConfirmationView(
+                job: job,
+                spools: viewModel.spools,
+                initialState: viewModel.allocationState(for: job),
+                savePending: { try viewModel.savePending(jobID: job.id, state: $0) },
+                confirm: { try viewModel.confirm(jobID: job.id, state: $0) }
+            )
         }
-        .sheet(isPresented: $isShowingScreenshotReview, onDismiss: clearScreenshotSelection) {
-            ScreenshotTaskReviewView(drafts: screenshotDrafts, warningMessage: recognitionWarning) { drafts in
-                try screenshotImporter.importDrafts(drafts)
+        .sheet(item: $screenshotReviewPayload, onDismiss: clearScreenshotSelection) { payload in
+            ScreenshotTaskReviewView(
+                drafts: payload.drafts,
+                spools: viewModel.spools,
+                warningMessage: payload.warningMessage
+            ) { submissions, intent in
+                try screenshotImporter.importSubmissions(submissions, intent: intent)
                 viewModel.refresh()
             }
         }
-        .onAppear { viewModel.refresh() }
+        .onAppear {
+            viewModel.refresh()
+            showUITestReviewIfRequested()
+        }
         .onChange(of: syncCoordinator.lastSyncAt) { _, _ in viewModel.refresh() }
         .onChange(of: selectedScreenshotItems) { _, items in
             guard !items.isEmpty else { return }
@@ -166,20 +178,59 @@ struct JobsListView: View {
         if failedCount > 0 {
             recognitionWarning = "有 \(failedCount) 张图片无法读取或未识别到文字，已保留其余结果。"
         }
-        isShowingScreenshotReview = true
+        screenshotReviewPayload = ScreenshotReviewPayload(
+            drafts: collectedDrafts,
+            warningMessage: recognitionWarning
+        )
     }
 
     private func clearScreenshotSelection() {
         selectedScreenshotItems = []
         screenshotDrafts = []
+        screenshotReviewPayload = nil
         recognitionWarning = nil
         recognitionTask = nil
         recognitionStatus = ""
     }
+
+    private func showUITestReviewIfRequested() {
+#if DEBUG
+        guard ProcessInfo.processInfo.arguments.contains("-ui-testing-screenshot-review"),
+              !didShowUITestReview
+        else { return }
+        didShowUITestReview = true
+        screenshotDrafts = [
+            ScreenshotTaskDraft(
+                sourceFingerprint: "ui-test-screenshot:0",
+                filename: "彩色测试.gcode",
+                status: .complete,
+                startedAt: .now,
+                endedAt: .now,
+                printDurationSeconds: 600,
+                estimatedWeightText: "25",
+                recognizedText: "彩色测试.gcode\n已完成\n耗材 25g"
+            )
+        ]
+        Task { @MainActor in
+            await Task.yield()
+            screenshotReviewPayload = ScreenshotReviewPayload(
+                drafts: screenshotDrafts,
+                warningMessage: nil
+            )
+        }
+#endif
+    }
+}
+
+private struct ScreenshotReviewPayload: Identifiable {
+    let id = UUID()
+    let drafts: [ScreenshotTaskDraft]
+    let warningMessage: String?
 }
 
 private struct JobRow: View {
     let job: PrintJobModel
+    let usages: [JobFilamentUsageModel]
 
     var body: some View {
         HStack {
@@ -192,6 +243,11 @@ private struct JobRow: View {
                 Text(job.startedAt, format: .dateTime.month().day().hour().minute())
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let allocationSummary {
+                    Text(allocationSummary)
+                        .font(.caption)
+                        .foregroundStyle(job.importState == .pendingConfirmation ? .orange : .secondary)
+                }
             }
             Spacer()
             Text(statusText)
@@ -229,5 +285,17 @@ private struct JobRow: View {
         case .error: return "失败"
         case .unknown: return "未知"
         }
+    }
+
+    private var allocationSummary: String? {
+        let linked = usages.filter { $0.spoolID != nil }
+        if job.importState == .pendingConfirmation {
+            guard !linked.isEmpty else { return "未关联耗材 · 点击设置" }
+            return "已关联 \(linked.count) 卷 · 待确认扣减"
+        }
+        let applied = linked.filter { $0.deductionState == .applied }
+        guard !applied.isEmpty else { return nil }
+        let total = applied.compactMap(\.confirmedWeightG).reduce(0, +)
+        return "已扣减 \(applied.count) 卷 · \(NSDecimalNumber(decimal: total).stringValue) g"
     }
 }

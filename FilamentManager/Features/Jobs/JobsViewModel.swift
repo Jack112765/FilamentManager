@@ -9,6 +9,7 @@ final class JobsViewModel {
 
     var jobs: [PrintJobModel] = []
     var spools: [FilamentSpoolModel] = []
+    var usagesByJobID: [UUID: [JobFilamentUsageModel]] = [:]
     var errorMessage: String?
 
     init(jobs: JobRepository, inventory: InventoryRepository) {
@@ -32,6 +33,9 @@ final class JobsViewModel {
         do {
             jobs = try jobsRepository.recentJobs()
             spools = try inventory.activeSpools().filter { $0.status != .empty }
+            usagesByJobID = try Dictionary(uniqueKeysWithValues: jobs.map { job in
+                (job.id, try jobsRepository.normalizedUsages(jobID: job.id))
+            })
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -43,6 +47,44 @@ final class JobsViewModel {
             jobID: jobID,
             spoolID: spoolID,
             actualWeightG: actualWeightG
+        )
+        refresh()
+    }
+
+    func allocationState(for job: PrintJobModel) -> FilamentAllocationEditorState {
+        let rows = usages(for: job.id).compactMap { usage -> FilamentAllocationDraft? in
+            guard let spoolID = usage.spoolID else { return nil }
+            let weight = usage.confirmedWeightG ?? usage.estimatedWeightG
+            return FilamentAllocationDraft(
+                id: usage.id,
+                spoolID: spoolID,
+                weightText: weight.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
+            )
+        }
+        return FilamentAllocationEditorState(
+            mode: job.colorMode,
+            rows: rows.isEmpty ? [FilamentAllocationDraft()] : rows
+        )
+    }
+
+    func usages(for jobID: UUID) -> [JobFilamentUsageModel] {
+        usagesByJobID[jobID] ?? []
+    }
+
+    func savePending(jobID: UUID, state: FilamentAllocationEditorState) throws {
+        try jobsRepository.savePendingAllocations(
+            jobID: jobID,
+            mode: state.mode,
+            allocations: state.completeAllocations
+        )
+        refresh()
+    }
+
+    func confirm(jobID: UUID, state: FilamentAllocationEditorState) throws {
+        try jobsRepository.confirmAllocations(
+            jobID: jobID,
+            mode: state.mode,
+            allocations: state.completeAllocations
         )
         refresh()
     }

@@ -2,17 +2,22 @@ import SwiftUI
 
 struct ScreenshotTaskReviewView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var drafts: [ScreenshotTaskDraft]
+    @State private var submissions: [ScreenshotTaskSubmission]
+    @State private var editorStates: [FilamentAllocationEditorState]
     @State private var errorMessage: String?
     let warningMessage: String?
-    let importTasks: ([ScreenshotTaskDraft]) throws -> Void
+    let spools: [FilamentSpoolModel]
+    let importTasks: ([ScreenshotTaskSubmission], ScreenshotTaskImportIntent) throws -> Void
 
     init(
         drafts: [ScreenshotTaskDraft],
+        spools: [FilamentSpoolModel],
         warningMessage: String? = nil,
-        importTasks: @escaping ([ScreenshotTaskDraft]) throws -> Void
+        importTasks: @escaping ([ScreenshotTaskSubmission], ScreenshotTaskImportIntent) throws -> Void
     ) {
-        _drafts = State(initialValue: drafts)
+        _submissions = State(initialValue: drafts.map { ScreenshotTaskSubmission(draft: $0) })
+        _editorStates = State(initialValue: drafts.map { _ in FilamentAllocationEditorState() })
+        self.spools = spools
         self.warningMessage = warningMessage
         self.importTasks = importTasks
     }
@@ -22,7 +27,7 @@ struct ScreenshotTaskReviewView: View {
             Form {
                 Section {
                     Label("文字识别在本机完成，原图不会上传。", systemImage: "iphone.and.arrow.forward")
-                    Text("请核对结果。导入只会生成待确认记录，不会立即扣减库存。")
+                    Text("请核对任务，并选择真正使用的耗材卷。可以先保存，也可以直接确认扣减。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -34,11 +39,11 @@ struct ScreenshotTaskReviewView: View {
                     }
                 }
 
-                ForEach(drafts.indices, id: \.self) { index in
+                ForEach(submissions.indices, id: \.self) { index in
                     Section("任务 \(index + 1)") {
-                        TextField("任务名称", text: $drafts[index].filename)
+                        TextField("任务名称", text: $submissions[index].draft.filename)
                             .accessibilityIdentifier("screenshot-task-name-\(index)")
-                        Picker("结果", selection: $drafts[index].status) {
+                        Picker("结果", selection: $submissions[index].draft.status) {
                             Text("已完成").tag(PrintJobStatus.complete)
                             Text("已取消").tag(PrintJobStatus.cancelled)
                             Text("失败").tag(PrintJobStatus.error)
@@ -46,28 +51,52 @@ struct ScreenshotTaskReviewView: View {
                         }
                         DatePicker(
                             "任务时间",
-                            selection: $drafts[index].startedAt,
+                            selection: $submissions[index].draft.startedAt,
                             displayedComponents: [.date, .hourAndMinute]
                         )
-                        DecimalField("耗材用量（g，可选）", text: $drafts[index].estimatedWeightText)
+                        DecimalField("截图总用量（g，可选）", text: $submissions[index].draft.estimatedWeightText)
                             .accessibilityIdentifier("screenshot-task-weight-\(index)")
-                        if drafts[index].printDurationSeconds > 0 {
+                        if submissions[index].draft.printDurationSeconds > 0 {
                             LabeledContent(
                                 "识别的打印时长",
-                                value: durationText(drafts[index].printDurationSeconds)
+                                value: durationText(submissions[index].draft.printDurationSeconds)
                             )
                         }
                         DisclosureGroup("查看识别文字") {
-                            Text(drafts[index].recognizedText)
+                            Text(submissions[index].draft.recognizedText)
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
                         }
                     }
+
+                    Section("任务 \(index + 1) · 耗材关联") {
+                        FilamentAllocationEditor(
+                            state: $editorStates[index],
+                            spools: spools,
+                            referenceTotalG: submissions[index].draft.estimatedWeightG
+                        )
+                    }
                 }
 
                 Section {
-                    Text("导入后请打开“待确认”任务，选择真正使用的那卷耗材并确认克数，届时才会扣减。")
+                    Button {
+                        commit(.savePending)
+                    } label: {
+                        Label("保存为待确认", systemImage: "tray.and.arrow.down")
+                    }
+                    .disabled(!canSave)
+                    .accessibilityIdentifier("save-screenshot-import")
+
+                    Button {
+                        commit(.confirmDeduction)
+                    } label: {
+                        Label("导入并确认扣减", systemImage: "checkmark.circle.fill")
+                    }
+                    .disabled(!canConfirm)
+                    .accessibilityIdentifier("confirm-screenshot-deduction")
+
+                    Text("每卷克数分别填写，不要求合计等于截图识别总量。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -76,11 +105,6 @@ struct ScreenshotTaskReviewView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("导入 \(drafts.count) 条") { commit() }
-                        .disabled(!canImport)
-                        .accessibilityIdentifier("confirm-screenshot-import")
                 }
             }
             .alert(
@@ -100,11 +124,21 @@ struct ScreenshotTaskReviewView: View {
 #endif
     }
 
-    private var canImport: Bool {
-        !drafts.isEmpty && drafts.allSatisfy {
-            let weightText = $0.estimatedWeightText.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !$0.filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && (weightText.isEmpty || $0.estimatedWeightG != nil)
+    private var canSave: Bool {
+        !submissions.isEmpty && submissions.allSatisfy {
+            let weightText = $0.draft.estimatedWeightText.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !$0.draft.filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && (weightText.isEmpty || $0.draft.estimatedWeightG != nil)
+        }
+    }
+
+    private var canConfirm: Bool {
+        canSave && editorStates.allSatisfy { state in
+            guard state.isReadyForConfirmation else { return false }
+            return state.completeAllocations.allSatisfy { allocation in
+                spools.first(where: { $0.id == allocation.spoolID })?.remainingWeightG ?? -1
+                    >= allocation.weightG
+            }
         }
     }
 
@@ -117,9 +151,15 @@ struct ScreenshotTaskReviewView: View {
         return "\(Int(seconds)) 秒"
     }
 
-    private func commit() {
+    private func commit(_ intent: ScreenshotTaskImportIntent) {
         do {
-            try importTasks(drafts)
+            let prepared = submissions.indices.map { index in
+                var submission = submissions[index]
+                submission.colorMode = editorStates[index].mode
+                submission.allocations = editorStates[index].rows
+                return submission
+            }
+            try importTasks(prepared, intent)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

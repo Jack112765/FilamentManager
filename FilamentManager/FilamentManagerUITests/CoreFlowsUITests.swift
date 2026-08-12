@@ -44,9 +44,35 @@ final class CoreFlowsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["点击右上角“导入截图”，从打印任务详情中识别记录。"].exists)
     }
 
-    private func launchApp() -> XCUIApplication {
+    func testScreenshotReviewSupportsMultiSpoolAllocation() {
+        let app = launchApp(arguments: ["-ui-testing-screenshot-review"])
+
+        let jobsTab = app.tabBars.buttons["任务"]
+        XCTAssertTrue(jobsTab.waitForExistence(timeout: 3))
+        jobsTab.tap()
+
+        XCTAssertTrue(app.navigationBars["核对截图任务"].waitForExistence(timeout: 3))
+        let multiColor = app.buttons["multi-color-mode"]
+        for _ in 0..<4 where !multiColor.isHittable { app.swipeUp() }
+        XCTAssertTrue(multiColor.waitForExistence(timeout: 3))
+        XCTAssertTrue(multiColor.isHittable)
+        multiColor.tap()
+
+        let add = app.buttons["add-filament-allocation"]
+        for _ in 0..<3 where !add.isHittable { app.swipeUp() }
+        XCTAssertTrue(add.isHittable)
+        add.tap()
+
+        let save = app.buttons["save-screenshot-import"]
+        let confirm = app.buttons["confirm-screenshot-deduction"]
+        for _ in 0..<4 where !save.exists || !confirm.exists { app.swipeUp() }
+        XCTAssertTrue(save.waitForExistence(timeout: 3))
+        XCTAssertTrue(confirm.waitForExistence(timeout: 3))
+    }
+
+    private func launchApp(arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-ui-testing"]
+        app.launchArguments = ["-ui-testing"] + arguments
         app.terminate()
         app.launch()
         return app
