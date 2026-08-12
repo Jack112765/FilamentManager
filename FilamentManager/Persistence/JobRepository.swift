@@ -11,7 +11,7 @@ enum JobRepositoryError: Error, LocalizedError, Equatable {
         switch self {
         case .jobNotFound: "找不到待确认任务。"
         case .spoolNotFound: "找不到所选耗材卷。"
-        case .invalidWeight: "请输入有效的非负耗材用量。"
+        case .invalidWeight: "请输入大于 0 克的耗材用量。"
         case .insufficientInventory: "该耗材卷的剩余量不足。"
         }
     }
@@ -183,87 +183,122 @@ final class JobRepository {
         actualWeightG: Decimal,
         beforeCommit: () throws -> Void = {}
     ) throws {
-        let deductionOperationID = StableUUID.make(
-            namespace: "confirmed-print-deduction",
-            value: jobID.uuidString.lowercased()
+        try confirmAllocations(
+            jobID: jobID,
+            mode: .single,
+            allocations: [
+                FilamentAllocation(slotIndex: 0, spoolID: spoolID, weightG: actualWeightG)
+            ],
+            beforeCommit: beforeCommit
         )
+    }
+
+    func confirmAllocations(
+        jobID: UUID,
+        mode: PrintColorMode,
+        allocations: [FilamentAllocation],
+        beforeCommit: () throws -> Void = {}
+    ) throws {
+        try FilamentAllocationValidator.validate(mode: mode, allocations: allocations)
         let jobOperationID = StableUUID.make(
             namespace: "confirmed-print-job",
             value: jobID.uuidString.lowercased()
         )
-        if try operations.operation(id: deductionOperationID) != nil,
-           try operations.operation(id: jobOperationID) != nil {
-            return
-        }
+        if try operations.operation(id: jobOperationID) != nil { return }
         guard let job = try recentJobs().first(where: { $0.id == jobID }) else {
             throw JobRepositoryError.jobNotFound
         }
         guard job.importState == .pendingConfirmation else { return }
-        guard actualWeightG >= 0 else { throw JobRepositoryError.invalidWeight }
-        guard let spool = try context.fetch(FetchDescriptor<FilamentSpoolModel>()).first(where: {
-            $0.id == spoolID && $0.deletedAt == nil && $0.status != .archived
-        }) else {
-            throw JobRepositoryError.spoolNotFound
-        }
-        let remaining = spool.remainingWeightG - actualWeightG
-        guard remaining >= 0 else { throw JobRepositoryError.insufficientInventory }
 
-        let storedWeight = try WeightStorage.milligrams(from: actualWeightG)
-        let existingUsage = try usages(jobID: job.id).first(where: { $0.slotIndex == -1 })
-        let spoolBaseVersion = spool.version
-        let jobBaseVersion = job.version
-        let spoolOriginalRemaining = spool.remainingWeightMG
-        let spoolOriginalStatus = spool.statusRaw
-        let spoolOriginalUpdatedAt = spool.updatedAt
-        let jobOriginalState = job.importStateRaw
-        let jobOriginalUpdatedAt = job.updatedAt
-        let usageOriginal = existingUsage.map {
-            (
-                spoolID: $0.spoolID,
-                estimatedWeightMG: $0.estimatedWeightMG,
-                confirmedWeightMG: $0.confirmedWeightMG,
-                deductionStateRaw: $0.deductionStateRaw,
-                updatedAt: $0.updatedAt,
-                version: $0.version
-            )
+        let activeSpools = try context.fetch(FetchDescriptor<FilamentSpoolModel>()).filter {
+            $0.deletedAt == nil && $0.status != .archived
         }
+        let spoolsByID = Dictionary(uniqueKeysWithValues: activeSpools.map { ($0.id, $0) })
+        let selected = try allocations.map { allocation -> (FilamentAllocation, FilamentSpoolModel) in
+            guard let spool = spoolsByID[allocation.spoolID] else {
+                throw JobRepositoryError.spoolNotFound
+            }
+            guard spool.remainingWeightG >= allocation.weightG else {
+                throw JobRepositoryError.insufficientInventory
+            }
+            return (allocation, spool)
+        }
+
+        let allUsages = try context.fetch(FetchDescriptor<JobFilamentUsageModel>())
+            .filter { $0.jobID == jobID }
+        var existingBySlot: [Int: JobFilamentUsageModel] = [:]
+        for allocation in allocations {
+            let stableID = Self.usageID(jobID: jobID, slotIndex: allocation.slotIndex)
+            if let stable = allUsages.first(where: { $0.id == stableID }) {
+                existingBySlot[allocation.slotIndex] = stable
+            } else if allocation.slotIndex == 0,
+                      let legacy = allUsages.first(where: { $0.slotIndex == -1 && $0.deletedAt == nil }) {
+                existingBySlot[allocation.slotIndex] = legacy
+            }
+        }
+
+        let spoolSnapshots = selected.map { _, spool in SpoolStateSnapshot(spool) }
+        let usageSnapshots = allUsages.map(UsageStateSnapshot.init)
+        let jobBaseVersion = job.version
+        let jobOriginalState = job.importStateRaw
+        let jobOriginalColorMode = job.colorModeRaw
+        let jobOriginalUpdatedAt = job.updatedAt
         let timestamp = Date.now
 
         do {
             try context.transaction {
-                spool.remainingWeightMG = try WeightStorage.milligrams(from: remaining)
-                spool.status = remaining == 0 ? .empty : .inUse
-                spool.version += 1
-                spool.updatedAt = timestamp
-
-                if let existingUsage {
-                    existingUsage.spoolID = spoolID
-                    existingUsage.estimatedWeightMG = storedWeight
-                    existingUsage.confirmedWeightMG = storedWeight
-                    existingUsage.deductionState = .applied
-                    existingUsage.updatedAt = timestamp
-                    existingUsage.version += 1
-                } else {
-                    let usage = try JobFilamentUsageModel(
-                        jobID: job.id,
-                        slotIndex: -1,
-                        spoolID: spoolID,
-                        estimatedWeightG: actualWeightG,
-                        state: .applied
-                    )
-                    usage.confirmedWeightMG = storedWeight
-                    context.insert(usage)
+                let retainedUsageIDs = Set(existingBySlot.values.map(\.id))
+                for usage in allUsages where usage.deletedAt == nil && !retainedUsageIDs.contains(usage.id) {
+                    usage.deletedAt = timestamp
+                    usage.updatedAt = timestamp
+                    usage.version += 1
                 }
 
+                for (allocation, spool) in selected {
+                    let remaining = spool.remainingWeightG - allocation.weightG
+                    let spoolBaseVersion = spool.version
+                    spool.remainingWeightMG = try WeightStorage.milligrams(from: remaining)
+                    spool.status = remaining == 0 ? .empty : .inUse
+                    spool.version += 1
+                    spool.updatedAt = timestamp
+
+                    let storedWeight = try WeightStorage.milligrams(from: allocation.weightG)
+                    if let usage = existingBySlot[allocation.slotIndex] {
+                        usage.spoolID = allocation.spoolID
+                        usage.estimatedWeightMG = storedWeight
+                        usage.confirmedWeightMG = storedWeight
+                        usage.deductionState = .applied
+                        usage.deletedAt = nil
+                        usage.updatedAt = timestamp
+                        usage.version += 1
+                    } else {
+                        let usage = try JobFilamentUsageModel(
+                            id: Self.usageID(jobID: jobID, slotIndex: allocation.slotIndex),
+                            jobID: job.id,
+                            slotIndex: allocation.slotIndex,
+                            spoolID: allocation.spoolID,
+                            estimatedWeightG: allocation.weightG,
+                            state: .applied
+                        )
+                        usage.confirmedWeightMG = storedWeight
+                        context.insert(usage)
+                    }
+
+                    record(
+                        kind: .printDeduction,
+                        entityID: spool.id,
+                        version: spoolBaseVersion,
+                        operationID: Self.deductionOperationID(
+                            jobID: jobID,
+                            slotIndex: allocation.slotIndex
+                        )
+                    )
+                }
+
+                job.colorMode = mode
                 job.importState = .confirmed
                 job.version += 1
                 job.updatedAt = timestamp
-                record(
-                    kind: .printDeduction,
-                    entityID: spool.id,
-                    version: spoolBaseVersion,
-                    operationID: deductionOperationID
-                )
                 record(
                     kind: .edit,
                     entityID: job.id,
@@ -274,23 +309,12 @@ final class JobRepository {
             }
         } catch {
             context.rollback()
-            // SwiftData 回滚持久化事务后，已注册实例仍可能保留修改后的内存值；
-            // 显式恢复可避免界面在失败后显示一次并未落盘的扣减。
-            spool.remainingWeightMG = spoolOriginalRemaining
-            spool.statusRaw = spoolOriginalStatus
-            spool.version = spoolBaseVersion
-            spool.updatedAt = spoolOriginalUpdatedAt
+            for snapshot in spoolSnapshots { snapshot.restore() }
+            for snapshot in usageSnapshots { snapshot.restore() }
             job.importStateRaw = jobOriginalState
+            job.colorModeRaw = jobOriginalColorMode
             job.version = jobBaseVersion
             job.updatedAt = jobOriginalUpdatedAt
-            if let existingUsage, let usageOriginal {
-                existingUsage.spoolID = usageOriginal.spoolID
-                existingUsage.estimatedWeightMG = usageOriginal.estimatedWeightMG
-                existingUsage.confirmedWeightMG = usageOriginal.confirmedWeightMG
-                existingUsage.deductionStateRaw = usageOriginal.deductionStateRaw
-                existingUsage.updatedAt = usageOriginal.updatedAt
-                existingUsage.version = usageOriginal.version
-            }
             throw error
         }
     }
@@ -317,5 +341,70 @@ final class JobRepository {
             namespace: "job-filament-usage",
             value: "\(jobID.uuidString.lowercased()):\(slotIndex)"
         )
+    }
+
+    private static func deductionOperationID(jobID: UUID, slotIndex: Int) -> UUID {
+        StableUUID.make(
+            namespace: "confirmed-print-deduction",
+            value: "\(jobID.uuidString.lowercased()):\(slotIndex)"
+        )
+    }
+}
+
+private struct SpoolStateSnapshot {
+    let model: FilamentSpoolModel
+    let remainingWeightMG: Int64
+    let statusRaw: String
+    let updatedAt: Date
+    let version: Int64
+
+    init(_ model: FilamentSpoolModel) {
+        self.model = model
+        remainingWeightMG = model.remainingWeightMG
+        statusRaw = model.statusRaw
+        updatedAt = model.updatedAt
+        version = model.version
+    }
+
+    func restore() {
+        model.remainingWeightMG = remainingWeightMG
+        model.statusRaw = statusRaw
+        model.updatedAt = updatedAt
+        model.version = version
+    }
+}
+
+private struct UsageStateSnapshot {
+    let model: JobFilamentUsageModel
+    let slotIndex: Int
+    let spoolID: UUID?
+    let estimatedWeightMG: Int64?
+    let confirmedWeightMG: Int64?
+    let deductionStateRaw: String
+    let updatedAt: Date
+    let version: Int64
+    let deletedAt: Date?
+
+    init(_ model: JobFilamentUsageModel) {
+        self.model = model
+        slotIndex = model.slotIndex
+        spoolID = model.spoolID
+        estimatedWeightMG = model.estimatedWeightMG
+        confirmedWeightMG = model.confirmedWeightMG
+        deductionStateRaw = model.deductionStateRaw
+        updatedAt = model.updatedAt
+        version = model.version
+        deletedAt = model.deletedAt
+    }
+
+    func restore() {
+        model.slotIndex = slotIndex
+        model.spoolID = spoolID
+        model.estimatedWeightMG = estimatedWeightMG
+        model.confirmedWeightMG = confirmedWeightMG
+        model.deductionStateRaw = deductionStateRaw
+        model.updatedAt = updatedAt
+        model.version = version
+        model.deletedAt = deletedAt
     }
 }

@@ -166,6 +166,81 @@ struct PersistenceTests {
         #expect(job.importState == .pendingConfirmation)
         #expect(try jobs.usages(jobID: job.id).isEmpty)
     }
+
+    @Test("多卷确认会分别扣减且无需等于 OCR 总量")
+    func confirmsMultipleAllocationsWithIndependentWeights() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let firstSpool = try inventory.createSpool(.sample, operationID: UUID())
+        var secondDraft = SpoolDraft.sample
+        secondDraft.colorName = "蓝色"
+        secondDraft.colorHex = "#0000FF"
+        let secondSpool = try inventory.createSpool(secondDraft, operationID: UUID())
+        let job = try jobs.upsertJob(.sample, operationID: UUID())
+        let allocations = [
+            FilamentAllocation(slotIndex: 0, spoolID: firstSpool.id, weightG: 20),
+            FilamentAllocation(slotIndex: 1, spoolID: secondSpool.id, weightG: 30)
+        ]
+
+        try jobs.confirmAllocations(jobID: job.id, mode: .multi, allocations: allocations)
+
+        #expect(firstSpool.remainingWeightG == 780)
+        #expect(secondSpool.remainingWeightG == 770)
+        #expect(job.importState == .confirmed)
+        #expect(job.colorMode == .multi)
+        let usages = try jobs.usages(jobID: job.id)
+        #expect(usages.map(\.slotIndex) == [0, 1])
+        #expect(usages.map(\.confirmedWeightG) == [20, 30])
+        #expect(usages.map(\.deductionState) == [.applied, .applied])
+    }
+
+    @Test("任一耗材不足时多卷确认不会留下部分扣减")
+    func rejectsAllAllocationsWhenOneSpoolIsInsufficient() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let firstSpool = try inventory.createSpool(.sample, operationID: UUID())
+        let secondSpool = try inventory.createSpool(.sample, operationID: UUID())
+        let job = try jobs.upsertJob(.sample, operationID: UUID())
+
+        #expect(throws: JobRepositoryError.insufficientInventory) {
+            try jobs.confirmAllocations(
+                jobID: job.id,
+                mode: .multi,
+                allocations: [
+                    FilamentAllocation(slotIndex: 0, spoolID: firstSpool.id, weightG: 10),
+                    FilamentAllocation(slotIndex: 1, spoolID: secondSpool.id, weightG: 801)
+                ]
+            )
+        }
+
+        #expect(firstSpool.remainingWeightG == 800)
+        #expect(secondSpool.remainingWeightG == 800)
+        #expect(job.importState == .pendingConfirmation)
+        #expect(try jobs.usages(jobID: job.id).isEmpty)
+    }
+
+    @Test("重复确认同一组多卷分配只扣减一次")
+    func multiAllocationConfirmationIsIdempotent() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let firstSpool = try inventory.createSpool(.sample, operationID: UUID())
+        let secondSpool = try inventory.createSpool(.sample, operationID: UUID())
+        let job = try jobs.upsertJob(.sample, operationID: UUID())
+        let allocations = [
+            FilamentAllocation(slotIndex: 0, spoolID: firstSpool.id, weightG: 11),
+            FilamentAllocation(slotIndex: 1, spoolID: secondSpool.id, weightG: 13)
+        ]
+
+        try jobs.confirmAllocations(jobID: job.id, mode: .multi, allocations: allocations)
+        try jobs.confirmAllocations(jobID: job.id, mode: .multi, allocations: allocations)
+
+        #expect(firstSpool.remainingWeightG == 789)
+        #expect(secondSpool.remainingWeightG == 787)
+        #expect(try jobs.usages(jobID: job.id).count == 2)
+    }
 }
 
 private extension SpoolDraft {

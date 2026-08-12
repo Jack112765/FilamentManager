@@ -42,6 +42,9 @@ enum FilamentAllocationValidator {
         guard allocations.allSatisfy({ (0...15).contains($0.slotIndex) }) else {
             throw FilamentAllocationValidationError.invalidSlotIndex
         }
+        guard Set(allocations.map(\.slotIndex)).count == allocations.count else {
+            throw FilamentAllocationValidationError.invalidSlotIndex
+        }
         guard Set(allocations.map(\.spoolID)).count == allocations.count else {
             throw FilamentAllocationValidationError.duplicateSpool
         }
