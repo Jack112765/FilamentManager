@@ -122,6 +122,91 @@ struct SyncEngineTests {
         #expect(changes.count == 1)
         #expect(changes.allSatisfy { $0.mutation != nil })
     }
+
+    @Test("完整快照会同步任务颜色模式和每卷关联")
+    func snapshotSynchronizesJobUsages() throws {
+        let hubContainer = try ModelContainerFactory.makeInMemory()
+        let clientContainer = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: hubContainer.mainContext)
+        let jobs = JobRepository(context: hubContainer.mainContext)
+        let firstSpool = try inventory.createSpool(.draftSample, operationID: UUID())
+        let secondSpool = try inventory.createSpool(.draftSample, operationID: UUID())
+        let job = try jobs.upsertJob(
+            PrintJobDraft(
+                printerID: UUID(),
+                externalJobKey: "snapshot-multi",
+                filename: "snapshot.3mf",
+                status: .complete,
+                startedAt: .now,
+                endedAt: .now,
+                printDurationSeconds: 60,
+                totalFilamentLengthMM: nil,
+                totalEstimatedWeightG: 99,
+                importState: .pendingConfirmation,
+                colorMode: .multi
+            ),
+            operationID: UUID()
+        )
+        try jobs.savePendingAllocations(
+            jobID: job.id,
+            mode: .multi,
+            allocations: [
+                FilamentAllocation(slotIndex: 0, spoolID: firstSpool.id, weightG: 7),
+                FilamentAllocation(slotIndex: 1, spoolID: secondSpool.id, weightG: 5)
+            ]
+        )
+        let hub = SyncEngine(role: .hub, context: hubContainer.mainContext, deviceID: UUID())
+        let client = SyncEngine(role: .client, context: clientContainer.mainContext, deviceID: UUID())
+
+        let snapshot = try hub.makeSnapshot()
+        #expect(snapshot.usages.count == 2)
+        try client.applySnapshot(snapshot)
+
+        let clientJobs = JobRepository(context: clientContainer.mainContext)
+        let syncedJob = try #require(clientJobs.recentJobs().first)
+        #expect(syncedJob.colorMode == .multi)
+        #expect(try clientJobs.usages(jobID: syncedJob.id).map(\.estimatedWeightG) == [7, 5])
+    }
+
+    @Test("待确认耗材关联会作为增量操作同步")
+    func pendingUsageAllocationsSynchronizeIncrementally() throws {
+        let sourceContainer = try ModelContainerFactory.makeInMemory()
+        let hubContainer = try ModelContainerFactory.makeInMemory()
+        let deviceID = UUID()
+        let inventory = InventoryRepository(context: sourceContainer.mainContext, deviceID: deviceID)
+        let jobs = JobRepository(context: sourceContainer.mainContext, deviceID: deviceID)
+        let spool = try inventory.createSpool(.draftSample, operationID: UUID())
+        let job = try jobs.upsertJob(
+            PrintJobDraft(
+                printerID: UUID(),
+                externalJobKey: "incremental-usage",
+                filename: "incremental.gcode",
+                status: .complete,
+                startedAt: .now,
+                endedAt: .now,
+                printDurationSeconds: 60,
+                totalFilamentLengthMM: nil,
+                totalEstimatedWeightG: 10,
+                importState: .pendingConfirmation,
+                colorMode: .single
+            ),
+            operationID: UUID()
+        )
+        try jobs.savePendingAllocations(
+            jobID: job.id,
+            mode: .single,
+            allocations: [FilamentAllocation(slotIndex: 0, spoolID: spool.id, weightG: 6)]
+        )
+        let client = SyncEngine(role: .client, context: sourceContainer.mainContext, deviceID: deviceID)
+        let hub = SyncEngine(role: .hub, context: hubContainer.mainContext, deviceID: UUID())
+
+        _ = try hub.receiveClientOperations(client.pendingOperations())
+
+        let hubJobs = JobRepository(context: hubContainer.mainContext)
+        let syncedJob = try #require(hubJobs.recentJobs().first)
+        #expect(try hubJobs.usages(jobID: syncedJob.id).first?.spoolID == spool.id)
+        #expect(try hubJobs.usages(jobID: syncedJob.id).first?.estimatedWeightG == 6)
+    }
 }
 
 private extension SpoolDTO {

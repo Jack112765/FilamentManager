@@ -139,15 +139,33 @@ final class JobRepository {
 
         try context.transaction {
             for usage in allUsages where usage.deletedAt == nil && !retainedSlots.contains(usage.slotIndex) {
+                let baseVersion = usage.version
                 usage.deletedAt = timestamp
                 usage.updatedAt = timestamp
                 usage.version += 1
+                record(
+                    kind: .edit,
+                    entityID: usage.id,
+                    version: baseVersion,
+                    operationID: Self.usageMutationOperationID(
+                        jobID: jobID,
+                        slotIndex: usage.slotIndex,
+                        value: "deleted"
+                    )
+                )
             }
 
             for allocation in allocations {
                 let usageID = Self.usageID(jobID: jobID, slotIndex: allocation.slotIndex)
                 let storedWeight = try WeightStorage.milligrams(from: allocation.weightG)
                 if let usage = allUsages.first(where: { $0.id == usageID }) {
+                    guard usage.spoolID != allocation.spoolID
+                            || usage.estimatedWeightMG != storedWeight
+                            || usage.confirmedWeightMG != nil
+                            || usage.deductionState != .pending
+                            || usage.deletedAt != nil
+                    else { continue }
+                    let baseVersion = usage.version
                     usage.slotIndex = allocation.slotIndex
                     usage.spoolID = allocation.spoolID
                     usage.estimatedWeightMG = storedWeight
@@ -156,15 +174,34 @@ final class JobRepository {
                     usage.deletedAt = nil
                     usage.updatedAt = timestamp
                     usage.version += 1
-                } else {
-                    context.insert(
-                        try JobFilamentUsageModel(
-                            id: usageID,
+                    record(
+                        kind: .edit,
+                        entityID: usage.id,
+                        version: baseVersion,
+                        operationID: Self.usageMutationOperationID(
                             jobID: jobID,
                             slotIndex: allocation.slotIndex,
-                            spoolID: allocation.spoolID,
-                            estimatedWeightG: allocation.weightG,
-                            state: .pending
+                            value: "pending:\(allocation.spoolID.uuidString.lowercased()):\(storedWeight)"
+                        )
+                    )
+                } else {
+                    let usage = try JobFilamentUsageModel(
+                        id: usageID,
+                        jobID: jobID,
+                        slotIndex: allocation.slotIndex,
+                        spoolID: allocation.spoolID,
+                        estimatedWeightG: allocation.weightG,
+                        state: .pending
+                    )
+                    context.insert(usage)
+                    record(
+                        kind: .edit,
+                        entityID: usage.id,
+                        version: 0,
+                        operationID: Self.usageMutationOperationID(
+                            jobID: jobID,
+                            slotIndex: allocation.slotIndex,
+                            value: "pending:\(allocation.spoolID.uuidString.lowercased()):\(storedWeight)"
                         )
                     )
                 }
@@ -264,6 +301,7 @@ final class JobRepository {
 
                     let storedWeight = try WeightStorage.milligrams(from: allocation.weightG)
                     if let usage = existingBySlot[allocation.slotIndex] {
+                        let usageBaseVersion = usage.version
                         usage.spoolID = allocation.spoolID
                         usage.estimatedWeightMG = storedWeight
                         usage.confirmedWeightMG = storedWeight
@@ -271,6 +309,16 @@ final class JobRepository {
                         usage.deletedAt = nil
                         usage.updatedAt = timestamp
                         usage.version += 1
+                        record(
+                            kind: .edit,
+                            entityID: usage.id,
+                            version: usageBaseVersion,
+                            operationID: Self.usageMutationOperationID(
+                                jobID: jobID,
+                                slotIndex: allocation.slotIndex,
+                                value: "applied:\(allocation.spoolID.uuidString.lowercased()):\(storedWeight)"
+                            )
+                        )
                     } else {
                         let usage = try JobFilamentUsageModel(
                             id: Self.usageID(jobID: jobID, slotIndex: allocation.slotIndex),
@@ -282,6 +330,16 @@ final class JobRepository {
                         )
                         usage.confirmedWeightMG = storedWeight
                         context.insert(usage)
+                        record(
+                            kind: .edit,
+                            entityID: usage.id,
+                            version: 0,
+                            operationID: Self.usageMutationOperationID(
+                                jobID: jobID,
+                                slotIndex: allocation.slotIndex,
+                                value: "applied:\(allocation.spoolID.uuidString.lowercased()):\(storedWeight)"
+                            )
+                        )
                     }
 
                     record(
@@ -347,6 +405,17 @@ final class JobRepository {
         StableUUID.make(
             namespace: "confirmed-print-deduction",
             value: "\(jobID.uuidString.lowercased()):\(slotIndex)"
+        )
+    }
+
+    private static func usageMutationOperationID(
+        jobID: UUID,
+        slotIndex: Int,
+        value: String
+    ) -> UUID {
+        StableUUID.make(
+            namespace: "job-filament-usage-mutation",
+            value: "\(jobID.uuidString.lowercased()):\(slotIndex):\(value)"
         )
     }
 }

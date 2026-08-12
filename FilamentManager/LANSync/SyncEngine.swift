@@ -48,6 +48,8 @@ final class SyncEngine {
             jobs: try context.fetch(FetchDescriptor<PrintJobModel>())
                 .filter { $0.deletedAt == nil }
                 .map(JobDTO.init),
+            usages: try context.fetch(FetchDescriptor<JobFilamentUsageModel>())
+                .map(JobUsageDTO.init),
             latestHubSequence: latest
         )
     }
@@ -58,6 +60,7 @@ final class SyncEngine {
         for template in snapshot.templates { try apply(.upsertTemplate(template)) }
         for slot in snapshot.slots { try apply(.upsertSlot(slot)) }
         for job in snapshot.jobs { try apply(.upsertJob(job)) }
+        for usage in snapshot.usages { try apply(.upsertJobUsage(usage)) }
         try context.save()
         lastHubSequence = snapshot.latestHubSequence
     }
@@ -206,6 +209,10 @@ final class SyncEngine {
             .first(where: { $0.id == entityID }) {
             return .upsertJob(JobDTO(model))
         }
+        if let model = try context.fetch(FetchDescriptor<JobFilamentUsageModel>())
+            .first(where: { $0.id == entityID }) {
+            return .upsertJobUsage(JobUsageDTO(model))
+        }
         return nil
     }
 
@@ -215,6 +222,7 @@ final class SyncEngine {
         case .upsertTemplate(let dto): try applyTemplate(dto)
         case .upsertSlot(let dto): try applySlot(dto)
         case .upsertJob(let dto): try applyJob(dto)
+        case .upsertJobUsage(let dto): try applyJobUsage(dto)
         }
     }
 
@@ -337,7 +345,8 @@ final class SyncEngine {
                     printDurationSeconds: dto.printDurationSeconds,
                     totalFilamentLengthMM: dto.totalFilamentLengthMM.map { Decimal($0) },
                     totalEstimatedWeightG: dto.totalEstimatedWeightMG.map { WeightStorage.grams(from: $0) },
-                    importState: ImportState(rawValue: dto.importState) ?? .pendingConfirmation
+                    importState: ImportState(rawValue: dto.importState) ?? .pendingConfirmation,
+                    colorMode: dto.colorMode.flatMap(PrintColorMode.init(rawValue:)) ?? .single
                 ),
                 now: dto.startedAt
             )
@@ -349,8 +358,39 @@ final class SyncEngine {
         model.totalFilamentLengthMM = dto.totalFilamentLengthMM
         model.totalEstimatedWeightMG = dto.totalEstimatedWeightMG
         model.importStateRaw = dto.importState
+        model.colorModeRaw = dto.colorMode
         model.updatedAt = dto.updatedAt
         model.version = dto.version
+    }
+
+    private func applyJobUsage(_ dto: JobUsageDTO) throws {
+        let models = try context.fetch(FetchDescriptor<JobFilamentUsageModel>())
+        let model: JobFilamentUsageModel
+        if let existing = models.first(where: { $0.id == dto.id }) {
+            guard existing.version <= dto.version else { return }
+            model = existing
+        } else {
+            model = try JobFilamentUsageModel(
+                id: dto.id,
+                jobID: dto.jobID,
+                slotIndex: dto.slotIndex,
+                spoolID: dto.spoolID,
+                estimatedWeightG: dto.estimatedWeightMG.map { WeightStorage.grams(from: $0) },
+                state: DeductionState(rawValue: dto.deductionState) ?? .pending
+            )
+            context.insert(model)
+        }
+        model.jobID = dto.jobID
+        model.slotIndex = dto.slotIndex
+        model.spoolID = dto.spoolID
+        model.filamentLengthMM = dto.filamentLengthMM
+        model.estimatedWeightMG = dto.estimatedWeightMG
+        model.confirmedWeightMG = dto.confirmedWeightMG
+        model.deductionStateRaw = dto.deductionState
+        model.createdAt = dto.createdAt
+        model.updatedAt = dto.updatedAt
+        model.version = dto.version
+        model.deletedAt = dto.deletedAt
     }
 }
 
@@ -429,8 +469,28 @@ private extension JobDTO {
             totalFilamentLengthMM: model.totalFilamentLengthMM,
             totalEstimatedWeightMG: model.totalEstimatedWeightMG,
             importState: model.importStateRaw,
+            colorMode: model.colorModeRaw,
             updatedAt: model.updatedAt,
             version: model.version
+        )
+    }
+}
+
+private extension JobUsageDTO {
+    init(_ model: JobFilamentUsageModel) {
+        self.init(
+            id: model.id,
+            jobID: model.jobID,
+            slotIndex: model.slotIndex,
+            spoolID: model.spoolID,
+            filamentLengthMM: model.filamentLengthMM,
+            estimatedWeightMG: model.estimatedWeightMG,
+            confirmedWeightMG: model.confirmedWeightMG,
+            deductionState: model.deductionStateRaw,
+            createdAt: model.createdAt,
+            updatedAt: model.updatedAt,
+            version: model.version,
+            deletedAt: model.deletedAt
         )
     }
 }

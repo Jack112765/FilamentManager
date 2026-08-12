@@ -51,5 +51,28 @@ struct SyncCoreTests {
         let expired = PairingCode(now: start, digits: [6, 5, 4, 3, 2, 1])
         #expect(expired.isValid("654321", now: start.addingTimeInterval(301)) == false)
     }
-}
 
+    @Test("旧版任务载荷缺少打印颜色模式时仍可解码")
+    func decodesLegacyJobWithoutColorMode() throws {
+        let data = Data(
+            """
+            {
+              "id":"00000000-0000-0000-0000-000000000001",
+              "printerID":"00000000-0000-0000-0000-000000000002",
+              "externalJobKey":"legacy-job",
+              "filename":"legacy.gcode",
+              "status":"complete",
+              "startedAt":"2026-08-12T10:00:00Z",
+              "printDurationSeconds":60,
+              "importState":"pendingConfirmation",
+              "updatedAt":"2026-08-12T10:01:00Z",
+              "version":1
+            }
+            """.utf8
+        )
+
+        let decoded = try JSONDecoder.sync.decode(JobDTO.self, from: data)
+
+        #expect(decoded.colorMode == nil)
+    }
+}
