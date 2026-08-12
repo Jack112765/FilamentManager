@@ -1,0 +1,110 @@
+import Foundation
+import Testing
+@testable import FilamentManager
+
+@MainActor
+@Suite("本地数据库")
+struct PersistenceTests {
+    @Test("创建、校准和归档耗材")
+    func spoolLifecycle() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let repository = InventoryRepository(context: container.mainContext)
+        let spool = try repository.createSpool(
+            SpoolDraft(
+                brand: "Creality",
+                productLine: "Hyper PLA",
+                materialType: .pla,
+                colorName: "黑色",
+                colorHex: "#111111",
+                diameterMM: 1.75,
+                densityGPerCM3: 1.24,
+                nominalNetWeightG: 1_000,
+                remainingWeightG: 1_000,
+                emptySpoolWeightG: 245,
+                lotNumber: "",
+                notes: ""
+            ),
+            operationID: UUID()
+        )
+
+        #expect(try repository.activeSpools().map(\.id) == [spool.id])
+
+        try repository.calibrate(id: spool.id, netWeightG: 438.25, operationID: UUID())
+        #expect(spool.remainingWeightG == 438.25)
+
+        try repository.archive(id: spool.id, operationID: UUID())
+        #expect(try repository.activeSpools().isEmpty)
+    }
+
+    @Test("同一个操作编号只应用一次")
+    func operationIsIdempotent() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let repository = InventoryRepository(context: container.mainContext)
+        let operationID = UUID()
+        let draft = SpoolDraft.sample
+
+        _ = try repository.createSpool(draft, operationID: operationID)
+        _ = try repository.createSpool(draft, operationID: operationID)
+
+        #expect(try repository.activeSpools().count == 1)
+    }
+
+    @Test("打印任务外部编号去重")
+    func externalJobKeyIsIdempotent() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let repository = JobRepository(context: container.mainContext)
+        let first = try repository.upsertJob(.sample, operationID: UUID())
+        let second = try repository.upsertJob(.sample, operationID: UUID())
+
+        #expect(first.id == second.id)
+        #expect(try repository.recentJobs().count == 1)
+    }
+
+    @Test("编辑耗材保留身份并记录新版本")
+    func editsSpoolInPlace() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let repository = InventoryRepository(context: container.mainContext)
+        let spool = try repository.createSpool(.sample, operationID: UUID())
+        var edited = SpoolDraft.sample
+        edited.brand = "Polymaker"
+        edited.remainingWeightG = 612.5
+
+        try repository.replaceSpool(id: spool.id, with: edited, operationID: UUID())
+
+        #expect(spool.brand == "Polymaker")
+        #expect(spool.remainingWeightG == 612.5)
+        #expect(spool.version == 2)
+    }
+}
+
+private extension SpoolDraft {
+    static let sample = SpoolDraft(
+        brand: "eSUN",
+        productLine: "PLA+",
+        materialType: .pla,
+        colorName: "白色",
+        colorHex: "#F5F5F5",
+        diameterMM: 1.75,
+        densityGPerCM3: 1.24,
+        nominalNetWeightG: 1_000,
+        remainingWeightG: 800,
+        emptySpoolWeightG: nil,
+        lotNumber: "",
+        notes: ""
+    )
+}
+
+private extension PrintJobDraft {
+    static let sample = PrintJobDraft(
+        printerID: UUID(),
+        externalJobKey: "printer-file-start",
+        filename: "benchy.gcode",
+        status: .complete,
+        startedAt: Date(timeIntervalSince1970: 100),
+        endedAt: Date(timeIntervalSince1970: 200),
+        printDurationSeconds: 100,
+        totalFilamentLengthMM: 2_000,
+        totalEstimatedWeightG: 5.96,
+        importState: .pendingConfirmation
+    )
+}
