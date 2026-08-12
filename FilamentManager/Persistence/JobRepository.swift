@@ -119,6 +119,26 @@ final class JobRepository {
         return [legacy] + current.filter { $0.slotIndex > 0 }
     }
 
+    func removeUnconfirmedManualJob(jobID: UUID) throws {
+        let allJobs = try context.fetch(FetchDescriptor<PrintJobModel>())
+        guard let job = allJobs.first(where: { $0.id == jobID }),
+              job.importState == .pendingConfirmation,
+              job.externalJobKey.hasPrefix("manual:")
+        else { return }
+
+        let allUsages = try context.fetch(FetchDescriptor<JobFilamentUsageModel>())
+        let jobUsages = allUsages.filter { $0.jobID == jobID }
+        let relatedEntityIDs = Set([jobID] + jobUsages.map(\.id))
+        let relatedOperations = try context.fetch(FetchDescriptor<InventoryOperationModel>())
+            .filter { relatedEntityIDs.contains($0.entityID) }
+
+        try context.transaction {
+            for operation in relatedOperations { context.delete(operation) }
+            for usage in jobUsages { context.delete(usage) }
+            context.delete(job)
+        }
+    }
+
     func savePendingAllocations(
         jobID: UUID,
         mode: PrintColorMode,

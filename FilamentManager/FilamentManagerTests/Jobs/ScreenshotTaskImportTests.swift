@@ -240,6 +240,123 @@ struct ScreenshotTaskImportTests {
         #expect(try jobs.usages(jobID: job.id).count == 2)
     }
 
+    @Test("内容相同但提交编号不同的手动任务会分别入历史并扣减")
+    func createsSeparateManualJobsForSeparateSubmissions() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let spool = try inventory.createSpool(.screenshotSample, operationID: UUID())
+        let service = ManualPrintJobEntryService(jobs: jobs)
+        let occurredAt = Date(timeIntervalSince1970: 30_000)
+        let allocationState = FilamentAllocationEditorState(
+            rows: [FilamentAllocationDraft(spoolID: spool.id, weightText: "10")]
+        )
+
+        for submissionID in [UUID(), UUID()] {
+            let draft = ManualPrintJobDraft(
+                submissionID: submissionID,
+                filename: "repeatable-task.3mf",
+                status: .complete,
+                occurredAt: occurredAt,
+                estimatedWeightText: "10"
+            )
+            try service.submit(
+                draft: draft,
+                allocationState: allocationState,
+                intent: .confirmDeduction
+            )
+        }
+
+        #expect(try jobs.recentJobs().count == 2)
+        #expect(spool.remainingWeightG == 980)
+        #expect(try jobs.recentJobs().allSatisfy { $0.importState == .confirmed })
+    }
+
+    @Test("同一个手动提交编号重试不会重复扣减")
+    func retriesSameManualSubmissionIdempotently() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let spool = try inventory.createSpool(.screenshotSample, operationID: UUID())
+        let service = ManualPrintJobEntryService(jobs: jobs)
+        let draft = ManualPrintJobDraft(filename: "retry.3mf")
+        let allocationState = FilamentAllocationEditorState(
+            rows: [FilamentAllocationDraft(spoolID: spool.id, weightText: "12")]
+        )
+
+        try service.submit(
+            draft: draft,
+            allocationState: allocationState,
+            intent: .confirmDeduction
+        )
+        try service.submit(
+            draft: draft,
+            allocationState: allocationState,
+            intent: .confirmDeduction
+        )
+
+        #expect(try jobs.recentJobs().count == 1)
+        #expect(spool.remainingWeightG == 988)
+    }
+
+    @Test("手动任务可保留已完整填写的关联且不扣库存")
+    func savesManualJobAsPendingWithoutDeduction() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let spool = try inventory.createSpool(.screenshotSample, operationID: UUID())
+        let service = ManualPrintJobEntryService(jobs: jobs)
+        var allocationState = FilamentAllocationEditorState(mode: .multi)
+        allocationState.rows[0] = FilamentAllocationDraft(spoolID: spool.id, weightText: "7.5")
+        allocationState.addRow()
+        allocationState.rows[1] = FilamentAllocationDraft(weightText: "未填写完整")
+
+        let job = try service.submit(
+            draft: ManualPrintJobDraft(filename: "pending.3mf", estimatedWeightText: "20"),
+            allocationState: allocationState,
+            intent: .savePending
+        )
+
+        let usages = try jobs.usages(jobID: job.id)
+        #expect(job.importState == .pendingConfirmation)
+        #expect(job.colorMode == .multi)
+        #expect(usages.count == 1)
+        #expect(usages.first?.spoolID == spool.id)
+        #expect(usages.first?.estimatedWeightG == Decimal(string: "7.5"))
+        #expect(spool.remainingWeightG == 1_000)
+    }
+
+    @Test("手动任务直接扣减失败不会留下任务或操作")
+    func failedManualDeductionLeavesNoPartialTask() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let spool = try inventory.createSpool(.screenshotSample, operationID: UUID())
+        let service = ManualPrintJobEntryService(jobs: jobs)
+        let draft = ManualPrintJobDraft(filename: "too-heavy.3mf")
+        let allocationState = FilamentAllocationEditorState(
+            rows: [FilamentAllocationDraft(spoolID: spool.id, weightText: "1001")]
+        )
+        let expectedJobID = StableUUID.make(
+            namespace: "manual-print-job",
+            value: draft.submissionID.uuidString.lowercased()
+        )
+
+        #expect(throws: JobRepositoryError.insufficientInventory) {
+            try service.submit(
+                draft: draft,
+                allocationState: allocationState,
+                intent: .confirmDeduction
+            )
+        }
+
+        let operations = try OperationRepository(context: container.mainContext).pendingOperations()
+        #expect(try jobs.recentJobs().isEmpty)
+        #expect(try jobs.usages(jobID: expectedJobID).isEmpty)
+        #expect(!operations.contains { $0.entityID == expectedJobID })
+        #expect(spool.remainingWeightG == 1_000)
+    }
+
     @Test("分配编辑状态限制单色一行和多色最多十六行")
     func allocationEditorEnforcesRowBounds() {
         var state = FilamentAllocationEditorState()
