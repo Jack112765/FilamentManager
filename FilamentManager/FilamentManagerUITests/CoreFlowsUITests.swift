@@ -62,6 +62,7 @@ final class CoreFlowsUITests: XCTestCase {
         for _ in 0..<3 where !add.isHittable { app.swipeUp() }
         XCTAssertTrue(add.isHittable)
         add.tap()
+        XCTAssertTrue(app.staticTexts["已添加 2/16 卷"].waitForExistence(timeout: 3))
 
         let save = app.buttons["save-screenshot-import"]
         let confirm = app.buttons["confirm-screenshot-deduction"]

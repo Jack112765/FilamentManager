@@ -3,7 +3,7 @@ import SwiftUI
 struct ScreenshotTaskReviewView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var submissions: [ScreenshotTaskSubmission]
-    @State private var editorStates: [FilamentAllocationEditorState]
+    @State private var editorModels: [FilamentAllocationEditorModel]
     @State private var errorMessage: String?
     let warningMessage: String?
     let spools: [FilamentSpoolModel]
@@ -16,7 +16,7 @@ struct ScreenshotTaskReviewView: View {
         importTasks: @escaping ([ScreenshotTaskSubmission], ScreenshotTaskImportIntent) throws -> Void
     ) {
         _submissions = State(initialValue: drafts.map { ScreenshotTaskSubmission(draft: $0) })
-        _editorStates = State(initialValue: drafts.map { _ in FilamentAllocationEditorState() })
+        _editorModels = State(initialValue: drafts.map { _ in FilamentAllocationEditorModel() })
         self.spools = spools
         self.warningMessage = warningMessage
         self.importTasks = importTasks
@@ -72,7 +72,7 @@ struct ScreenshotTaskReviewView: View {
 
                     Section("任务 \(index + 1) · 耗材关联") {
                         FilamentAllocationEditor(
-                            state: $editorStates[index],
+                            model: editorModels[index],
                             spools: spools,
                             referenceTotalG: submissions[index].draft.estimatedWeightG
                         )
@@ -133,7 +133,8 @@ struct ScreenshotTaskReviewView: View {
     }
 
     private var canConfirm: Bool {
-        canSave && editorStates.allSatisfy { state in
+        canSave && editorModels.allSatisfy { model in
+            let state = model.state
             guard state.isReadyForConfirmation else { return false }
             return state.completeAllocations.allSatisfy { allocation in
                 spools.first(where: { $0.id == allocation.spoolID })?.remainingWeightG ?? -1
@@ -155,8 +156,8 @@ struct ScreenshotTaskReviewView: View {
         do {
             let prepared = submissions.indices.map { index in
                 var submission = submissions[index]
-                submission.colorMode = editorStates[index].mode
-                submission.allocations = editorStates[index].rows
+                submission.colorMode = editorModels[index].state.mode
+                submission.allocations = editorModels[index].state.rows
                 return submission
             }
             try importTasks(prepared, intent)

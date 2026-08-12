@@ -6,7 +6,7 @@ struct JobConfirmationView: View {
     let savePending: (FilamentAllocationEditorState) throws -> Void
     let confirm: (FilamentAllocationEditorState) throws -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var state: FilamentAllocationEditorState
+    @State private var editorModel: FilamentAllocationEditorModel
     @State private var errorMessage: String?
 
     init(
@@ -20,7 +20,7 @@ struct JobConfirmationView: View {
         self.spools = spools
         self.savePending = savePending
         self.confirm = confirm
-        _state = State(initialValue: initialState)
+        _editorModel = State(initialValue: FilamentAllocationEditorModel(state: initialState))
     }
 
     var body: some View {
@@ -38,7 +38,7 @@ struct JobConfirmationView: View {
 
                 Section("确认实际用量") {
                     FilamentAllocationEditor(
-                        state: $state,
+                        model: editorModel,
                         spools: spools,
                         referenceTotalG: job.totalEstimatedWeightG
                     )
@@ -50,7 +50,7 @@ struct JobConfirmationView: View {
                     } label: {
                         Label("确认并扣减库存", systemImage: "checkmark.circle.fill")
                     }
-                    .disabled(!state.isReadyForConfirmation)
+                    .disabled(!editorModel.state.isReadyForConfirmation)
                     .accessibilityIdentifier("confirm-job-allocations")
 
                     Text("只有确认后才会修改库存。每卷克数独立填写，不要求合计等于截图总量。")
@@ -87,7 +87,7 @@ struct JobConfirmationView: View {
 
     private func commitPending() {
         do {
-            try savePending(state)
+            try savePending(editorModel.state)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
@@ -96,7 +96,7 @@ struct JobConfirmationView: View {
 
     private func commitConfirmation() {
         do {
-            try confirm(state)
+            try confirm(editorModel.state)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

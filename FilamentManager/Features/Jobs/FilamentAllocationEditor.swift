@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftUI
 
 struct FilamentAllocationEditorState: Equatable, Sendable {
@@ -71,8 +72,18 @@ struct FilamentAllocationEditorState: Equatable, Sendable {
     }
 }
 
+@MainActor
+@Observable
+final class FilamentAllocationEditorModel {
+    var state: FilamentAllocationEditorState
+
+    init(state: FilamentAllocationEditorState = FilamentAllocationEditorState()) {
+        self.state = state
+    }
+}
+
 struct FilamentAllocationEditor: View {
-    @Binding var state: FilamentAllocationEditorState
+    @Bindable var model: FilamentAllocationEditorModel
     let spools: [FilamentSpoolModel]
     let referenceTotalG: Decimal?
     @State private var isConfirmingDiscard = false
@@ -95,33 +106,33 @@ struct FilamentAllocationEditor: View {
                     .font(.callout)
             }
 
-            ForEach(Array(state.rows.enumerated()), id: \.element.id) { index, row in
+            ForEach(Array(model.state.rows.enumerated()), id: \.element.id) { index, row in
                 allocationRow(index: index, row: row)
             }
 
-            if state.hasDuplicateSpools {
+            if model.state.hasDuplicateSpools {
                 Label("同一任务不能重复选择同一卷耗材", systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote)
                     .foregroundStyle(.red)
             }
 
             HStack {
-            if state.mode == .multi {
+                if model.state.mode == .multi {
                     Button {
-                        var updated = state
-                        updated.mode = .multi
-                        if updated.rows.count < 16 {
-                            updated.rows.append(FilamentAllocationDraft())
-                        }
-                        state = updated
+                        model.state.addRow()
                     } label: {
                         Label("添加耗材", systemImage: "plus.circle")
                     }
-                    .disabled(state.rows.count >= 16)
+                    .disabled(model.state.rows.count >= 16)
+                    .buttonStyle(.borderless)
                     .accessibilityIdentifier("add-filament-allocation")
+                    Text("已添加 \(model.state.rows.count)/16 卷")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("filament-allocation-count")
                 }
                 Spacer()
-                Text("已填写合计：\(decimalText(state.subtotalG)) g")
+                Text("已填写合计：\(decimalText(model.state.subtotalG)) g")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -129,9 +140,7 @@ struct FilamentAllocationEditor: View {
         .alert("切换为单色打印？", isPresented: $isConfirmingDiscard) {
             Button("取消", role: .cancel) {}
             Button("切换并丢弃其他行", role: .destructive) {
-                var updated = state
-                updated.setMode(.single, discardingExtraRows: true)
-                state = updated
+                model.state.setMode(.single, discardingExtraRows: true)
             }
         } message: {
             Text("切换后只保留第一卷耗材，其他已填写内容会被移除。")
@@ -140,12 +149,9 @@ struct FilamentAllocationEditor: View {
 
     private var modeBinding: Binding<PrintColorMode> {
         Binding(
-            get: { state.mode },
+            get: { model.state.mode },
             set: { newMode in
-                var updated = state
-                if updated.setMode(newMode) {
-                    state = updated
-                } else {
+                if !model.state.setMode(newMode) {
                     isConfirmingDiscard = true
                 }
             }
@@ -156,23 +162,22 @@ struct FilamentAllocationEditor: View {
     private func allocationRow(index: Int, row: FilamentAllocationDraft) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(state.mode == .single ? "使用的耗材卷" : "颜色 \(index + 1)")
+                Text(model.state.mode == .single ? "使用的耗材卷" : "颜色 \(index + 1)")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                if state.mode == .multi, state.rows.count > 1 {
+                if model.state.mode == .multi, model.state.rows.count > 1 {
                     Button(role: .destructive) {
-                        var updated = state
-                        updated.removeRow(id: row.id)
-                        state = updated
+                        model.state.removeRow(id: row.id)
                     } label: {
                         Image(systemName: "minus.circle")
                     }
+                    .buttonStyle(.borderless)
                     .accessibilityLabel("删除颜色 \(index + 1)")
                     .accessibilityIdentifier("remove-filament-allocation-\(index)")
                 }
             }
 
-            Picker("耗材卷", selection: $state.rows[index].spoolID) {
+            Picker("耗材卷", selection: $model.state.rows[index].spoolID) {
                 Text("请选择耗材卷").tag(nil as UUID?)
                 ForEach(availableSpools(for: row.id)) { spool in
                     Text(spoolLabel(spool)).tag(spool.id as UUID?)
@@ -180,7 +185,7 @@ struct FilamentAllocationEditor: View {
             }
             .accessibilityIdentifier("filament-allocation-spool-\(index)")
 
-            DecimalField("该卷用量（g）", text: $state.rows[index].weightText)
+            DecimalField("该卷用量（g）", text: $model.state.rows[index].weightText)
                 .accessibilityIdentifier("filament-allocation-weight-\(index)")
         }
         .padding(12)
@@ -190,7 +195,7 @@ struct FilamentAllocationEditor: View {
     }
 
     private func availableSpools(for rowID: UUID) -> [FilamentSpoolModel] {
-        let selectedElsewhere = Set(state.rows.compactMap { row in
+        let selectedElsewhere = Set(model.state.rows.compactMap { row in
             row.id == rowID ? nil : row.spoolID
         })
         return spools.filter { !selectedElsewhere.contains($0.id) }
