@@ -16,6 +16,11 @@ enum PrintJobStatus: String, Codable, CaseIterable, Sendable {
     case unknown
 }
 
+enum PrintColorMode: String, Codable, CaseIterable, Sendable {
+    case single
+    case multi
+}
+
 enum ImportState: String, Codable, Sendable {
     case automatic
     case pendingConfirmation
@@ -46,4 +51,3 @@ enum InventoryOperationKind: String, Codable, Sendable {
     case archive
     case slotAssignment
 }
-

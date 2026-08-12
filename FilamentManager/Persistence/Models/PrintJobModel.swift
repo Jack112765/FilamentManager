@@ -14,6 +14,7 @@ final class PrintJobModel {
     var totalFilamentLengthMM: Double?
     var totalEstimatedWeightMG: Int64?
     var importStateRaw: String
+    var colorModeRaw: String?
     var createdAt: Date
     var updatedAt: Date
     var version: Int64
@@ -35,6 +36,7 @@ final class PrintJobModel {
             try WeightStorage.milligrams(from: $0)
         }
         importStateRaw = draft.importState.rawValue
+        colorModeRaw = draft.colorMode.rawValue
         createdAt = now
         updatedAt = now
         version = 1
@@ -47,6 +49,10 @@ final class PrintJobModel {
     var importState: ImportState {
         get { ImportState(rawValue: importStateRaw) ?? .pendingConfirmation }
         set { importStateRaw = newValue.rawValue }
+    }
+    var colorMode: PrintColorMode {
+        get { colorModeRaw.flatMap(PrintColorMode.init(rawValue:)) ?? .single }
+        set { colorModeRaw = newValue.rawValue }
     }
     var totalEstimatedWeightG: Decimal? {
         totalEstimatedWeightMG.map { WeightStorage.grams(from: $0) }
@@ -64,4 +70,5 @@ struct PrintJobDraft: Equatable, Sendable {
     var totalFilamentLengthMM: Decimal?
     var totalEstimatedWeightG: Decimal?
     var importState: ImportState
+    var colorMode: PrintColorMode = .single
 }

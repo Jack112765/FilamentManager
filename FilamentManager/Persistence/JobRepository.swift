@@ -61,6 +61,7 @@ final class JobRepository {
                 try WeightStorage.milligrams(from: $0)
             }
             existing.importState = draft.importState
+            existing.colorMode = draft.colorMode
             existing.updatedAt = .now
             existing.version += 1
             record(kind: .edit, entityID: existing.id, version: baseVersion, operationID: operationID)
