@@ -240,6 +240,64 @@ struct ScreenshotTaskImportTests {
         #expect(try jobs.usages(jobID: job.id).count == 2)
     }
 
+    @Test("分配编辑状态限制单色一行和多色最多十六行")
+    func allocationEditorEnforcesRowBounds() {
+        var state = FilamentAllocationEditorState()
+        #expect(state.mode == .single)
+        #expect(state.rows.count == 1)
+        #expect(state.addRow() == false)
+
+        #expect(state.setMode(.multi) == true)
+        for _ in 1..<16 {
+            let didAdd = state.addRow()
+            #expect(didAdd)
+        }
+        #expect(state.rows.count == 16)
+        #expect(state.addRow() == false)
+
+        for row in state.rows.dropFirst() { state.removeRow(id: row.id) }
+        #expect(state.rows.count == 1)
+        state.removeRow(id: state.rows[0].id)
+        #expect(state.rows.count == 1)
+    }
+
+    @Test("切回单色前会报告需要丢弃已填写的多余行")
+    func allocationEditorRequiresDiscardConfirmation() {
+        var state = FilamentAllocationEditorState(mode: .multi)
+        let didAdd = state.addRow()
+        #expect(didAdd)
+        state.rows[1].spoolID = UUID()
+        state.rows[1].weightText = "5"
+
+        #expect(state.setMode(.single) == false)
+        #expect(state.mode == .multi)
+        #expect(state.rows.count == 2)
+
+        #expect(state.setMode(.single, discardingExtraRows: true) == true)
+        #expect(state.mode == .single)
+        #expect(state.rows.count == 1)
+    }
+
+    @Test("重复耗材卷会阻止确认且合计按各行独立计算")
+    func allocationEditorDetectsDuplicatesAndComputesSubtotal() {
+        let spoolID = UUID()
+        var state = FilamentAllocationEditorState(
+            mode: .multi,
+            rows: [
+                FilamentAllocationDraft(spoolID: spoolID, weightText: "3.5"),
+                FilamentAllocationDraft(spoolID: spoolID, weightText: "4")
+            ]
+        )
+
+        #expect(state.subtotalG == Decimal(string: "7.5"))
+        #expect(state.hasDuplicateSpools)
+        #expect(state.isReadyForConfirmation == false)
+
+        state.rows[1].spoolID = UUID()
+        #expect(state.hasDuplicateSpools == false)
+        #expect(state.isReadyForConfirmation)
+    }
+
 #if os(iOS)
     @Test("Vision 在设备本地识别清晰的任务截图文字")
     func recognizesRenderedTaskScreenshot() async throws {
