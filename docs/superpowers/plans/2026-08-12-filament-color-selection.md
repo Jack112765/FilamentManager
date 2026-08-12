@@ -174,6 +174,6 @@ Expected: 应用在 iOS 26 模拟器启动，库存页可见。
 
 连续启动三次并记录 XcodeBuildMCP 工具耗时，与优化前约 1.80 秒基线比较。
 
-- [ ] **Step 3: Package and validate**
+- [x] **Step 3: Package and validate**
 
 用 `git archive` 生成交付 ZIP，再用 `unzip -t` 验证无损坏且包含颜色目录、界面与测试文件。

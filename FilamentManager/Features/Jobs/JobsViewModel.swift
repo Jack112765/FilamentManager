@@ -39,19 +39,11 @@ final class JobsViewModel {
     }
 
     func confirm(jobID: UUID, spoolID: UUID, actualWeightG: Decimal) throws {
-        try inventory.deduct(
-            id: spoolID,
-            weightG: actualWeightG,
-            operationID: UUID()
-        )
-        try jobsRepository.addUsage(
+        try jobsRepository.confirmUsage(
             jobID: jobID,
-            slotIndex: -1,
             spoolID: spoolID,
-            estimatedWeightG: actualWeightG,
-            state: .applied
+            actualWeightG: actualWeightG
         )
-        try jobsRepository.markConfirmed(jobID: jobID)
         refresh()
     }
 }

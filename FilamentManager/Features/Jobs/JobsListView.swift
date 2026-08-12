@@ -1,12 +1,23 @@
+import PhotosUI
 import SwiftUI
 
 struct JobsListView: View {
     @State private var viewModel: JobsViewModel
     @State private var selectedJob: PrintJobModel?
+    @State private var selectedScreenshotItems: [PhotosPickerItem] = []
+    @State private var screenshotDrafts: [ScreenshotTaskDraft] = []
+    @State private var isRecognizingScreenshots = false
+    @State private var recognitionStatus = ""
+    @State private var recognitionWarning: String?
+    @State private var recognitionTask: Task<Void, Never>?
+    @State private var isShowingScreenshotReview = false
+    @State private var screenshotErrorMessage: String?
     private let syncCoordinator: LANSyncCoordinator
+    private let screenshotImporter: ScreenshotTaskImportService
 
     init(dependencies: AppDependencies) {
         syncCoordinator = dependencies.syncCoordinator
+        screenshotImporter = ScreenshotTaskImportService(jobs: dependencies.jobRepository)
         _viewModel = State(
             initialValue: JobsViewModel(
                 jobs: dependencies.jobRepository,
@@ -45,22 +56,66 @@ struct JobsListView: View {
             }
         }
         .overlay {
-            if viewModel.jobs.isEmpty {
+            if isRecognizingScreenshots {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text(recognitionStatus)
+                        .font(.callout)
+                }
+                .padding(24)
+                .background(.regularMaterial, in: .rect(cornerRadius: 16))
+            } else if viewModel.jobs.isEmpty {
                 ContentUnavailableView(
                     "没有打印记录",
-                    systemImage: "printer",
-                    description: Text("Mac 连接 K2 后会在此显示任务。")
+                    systemImage: "photo.badge.plus",
+                    description: Text("点击右上角“导入截图”，从打印任务详情中识别记录。")
                 )
             }
         }
         .navigationTitle("任务")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                PhotosPicker(
+                    selection: $selectedScreenshotItems,
+                    maxSelectionCount: 20,
+                    matching: .images
+                ) {
+                    Label("导入截图", systemImage: "photo.badge.plus")
+                }
+                .disabled(isRecognizingScreenshots)
+                .accessibilityIdentifier("import-task-screenshot")
+            }
+        }
         .sheet(item: $selectedJob) { job in
             JobConfirmationView(job: job, spools: viewModel.spools) { spoolID, weight in
                 try viewModel.confirm(jobID: job.id, spoolID: spoolID, actualWeightG: weight)
             }
         }
+        .sheet(isPresented: $isShowingScreenshotReview, onDismiss: clearScreenshotSelection) {
+            ScreenshotTaskReviewView(drafts: screenshotDrafts, warningMessage: recognitionWarning) { drafts in
+                try screenshotImporter.importDrafts(drafts)
+                viewModel.refresh()
+            }
+        }
         .onAppear { viewModel.refresh() }
         .onChange(of: syncCoordinator.lastSyncAt) { _, _ in viewModel.refresh() }
+        .onChange(of: selectedScreenshotItems) { _, items in
+            guard !items.isEmpty else { return }
+            recognitionTask?.cancel()
+            recognitionTask = Task { await recognizeScreenshots(items) }
+        }
+        .onDisappear { recognitionTask?.cancel() }
+        .alert(
+            "无法导入截图",
+            isPresented: Binding(
+                get: { screenshotErrorMessage != nil },
+                set: { if !$0 { screenshotErrorMessage = nil } }
+            )
+        ) {
+            Button("好") { screenshotErrorMessage = nil }
+        } message: {
+            Text(screenshotErrorMessage ?? "")
+        }
         .alert(
             "无法读取任务",
             isPresented: Binding(
@@ -72,6 +127,54 @@ struct JobsListView: View {
         } message: {
             Text(viewModel.errorMessage ?? "")
         }
+    }
+
+    private func recognizeScreenshots(_ items: [PhotosPickerItem]) async {
+        isRecognizingScreenshots = true
+        screenshotDrafts = []
+        recognitionWarning = nil
+        defer { isRecognizingScreenshots = false }
+        var collectedDrafts: [ScreenshotTaskDraft] = []
+        var failedCount = 0
+        for (index, item) in items.enumerated() {
+            do {
+                try Task.checkCancellation()
+                recognitionStatus = "正在本机识别 \(index + 1)/\(items.count)"
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    throw ScreenshotImportError.unreadableImage
+                }
+                let fingerprint = ScreenshotImageFingerprint.make(for: data)
+                let lines = try await ScreenshotTextRecognizer.recognize(data: data)
+                collectedDrafts.append(contentsOf: ScreenshotTaskParser.parse(
+                    lines: lines,
+                    fingerprint: fingerprint,
+                    now: .now
+                ))
+            } catch is CancellationError {
+                clearScreenshotSelection()
+                return
+            } catch {
+                failedCount += 1
+            }
+        }
+        guard !collectedDrafts.isEmpty else {
+            screenshotErrorMessage = ScreenshotImportError.noRecognizedText.localizedDescription
+            clearScreenshotSelection()
+            return
+        }
+        screenshotDrafts = collectedDrafts
+        if failedCount > 0 {
+            recognitionWarning = "有 \(failedCount) 张图片无法读取或未识别到文字，已保留其余结果。"
+        }
+        isShowingScreenshotReview = true
+    }
+
+    private func clearScreenshotSelection() {
+        selectedScreenshotItems = []
+        screenshotDrafts = []
+        recognitionWarning = nil
+        recognitionTask = nil
+        recognitionStatus = ""
     }
 }
 

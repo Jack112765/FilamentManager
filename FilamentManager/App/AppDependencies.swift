@@ -45,11 +45,7 @@ final class AppDependencies {
 #if os(macOS)
         syncEngine = SyncEngine(role: .hub, context: context, deviceID: DeviceIdentity.current)
         hubAdvertiser = MacHubAdvertiser(peerSession: peerSession)
-        printerController = PrinterConnectionController(
-            jobs: jobRepository,
-            inventory: inventoryRepository,
-            slots: cfsSlotService
-        )
+        printerController = PrinterConnectionController()
         syncCoordinator = LANSyncCoordinator(
             role: .hub,
             peerSession: peerSession,
@@ -86,9 +82,6 @@ final class AppDependencies {
         servicesStarted = true
 #if os(macOS)
         hubAdvertiser.start()
-        if let printerController, !printerController.host.isEmpty {
-            Task { await printerController.connect() }
-        }
 #else
         hubBrowser.start()
         syncCoordinator.startAutomaticSync()

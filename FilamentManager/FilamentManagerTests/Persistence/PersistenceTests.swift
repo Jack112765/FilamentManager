@@ -75,6 +75,48 @@ struct PersistenceTests {
         #expect(spool.remainingWeightG == 612.5)
         #expect(spool.version == 2)
     }
+
+    @Test("确认打印用量重复调用只扣减一次")
+    func confirmedUsageIsAtomicAndIdempotent() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let spool = try inventory.createSpool(.sample, operationID: UUID())
+        let job = try jobs.upsertJob(.sample, operationID: UUID())
+
+        try jobs.confirmUsage(jobID: job.id, spoolID: spool.id, actualWeightG: 20)
+        try jobs.confirmUsage(jobID: job.id, spoolID: spool.id, actualWeightG: 20)
+
+        #expect(spool.remainingWeightG == 780)
+        #expect(job.importState == .confirmed)
+        let usages = try jobs.usages(jobID: job.id)
+        #expect(usages.count == 1)
+        #expect(usages.first?.spoolID == spool.id)
+        #expect(usages.first?.deductionState == .applied)
+    }
+
+    @Test("确认事务中途失败会回滚库存、用量和任务")
+    func confirmedUsageRollsBackOnFailure() throws {
+        enum InjectedFailure: Error { case stop }
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let spool = try inventory.createSpool(.sample, operationID: UUID())
+        let job = try jobs.upsertJob(.sample, operationID: UUID())
+
+        #expect(throws: InjectedFailure.self) {
+            try jobs.confirmUsage(
+                jobID: job.id,
+                spoolID: spool.id,
+                actualWeightG: 20,
+                beforeCommit: { throw InjectedFailure.stop }
+            )
+        }
+
+        #expect(spool.remainingWeightG == 800)
+        #expect(job.importState == .pendingConfirmation)
+        #expect(try jobs.usages(jobID: job.id).isEmpty)
+    }
 }
 
 private extension SpoolDraft {

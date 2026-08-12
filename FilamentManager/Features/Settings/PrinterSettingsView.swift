@@ -5,7 +5,10 @@ struct PrinterSettingsView: View {
 
     var body: some View {
         Form {
-            Section("Creality K2 Combo") {
+            Section("实验性只读诊断") {
+                Text("Creality 官方校准资料只说明可访问本地 Fluidd，并不代表 K2/CFS 对外开放任务或固件 API。这里仅用于兼容性诊断，不会导入任务或自动扣料。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 TextField("IP 地址或主机名", text: $controller.host)
                     .textContentType(.URL)
                 TextField(
@@ -15,7 +18,7 @@ struct PrinterSettingsView: View {
                 )
                 SecureField("Moonraker API Key（可选）", text: $controller.apiKey)
                 HStack {
-                    Button("测试并连接") {
+                    Button("尝试只读连接") {
                         Task { await controller.connect() }
                     }
                     .buttonStyle(.borderedProminent)
@@ -54,7 +57,6 @@ struct PrinterSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("K2 打印机")
+        .navigationTitle("实验性打印机状态")
     }
 }
-

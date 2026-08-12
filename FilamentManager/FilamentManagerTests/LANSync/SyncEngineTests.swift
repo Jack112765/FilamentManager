@@ -78,6 +78,50 @@ struct SyncEngineTests {
 
         #expect(client.lastHubSequence == 0)
     }
+
+    @Test("两台离线设备导入同一截图后中心只保留一个可同步任务")
+    func sameScreenshotFromTwoClientsMergesIdempotently() throws {
+        let firstDeviceID = UUID()
+        let secondDeviceID = UUID()
+        let firstContainer = try ModelContainerFactory.makeInMemory()
+        let secondContainer = try ModelContainerFactory.makeInMemory()
+        let hubContainer = try ModelContainerFactory.makeInMemory()
+        let draft = ScreenshotTaskDraft(
+            sourceFingerprint: "shared-sync-image:0",
+            filename: "shared.gcode",
+            status: .complete,
+            startedAt: Date(timeIntervalSince1970: 500),
+            endedAt: Date(timeIntervalSince1970: 600),
+            printDurationSeconds: 100,
+            estimatedWeightText: "5",
+            recognizedText: "shared.gcode\n已完成"
+        )
+        try ScreenshotTaskImportService(
+            jobs: JobRepository(context: firstContainer.mainContext, deviceID: firstDeviceID)
+        ).importDrafts([draft])
+        try ScreenshotTaskImportService(
+            jobs: JobRepository(context: secondContainer.mainContext, deviceID: secondDeviceID)
+        ).importDrafts([draft])
+        let firstClient = SyncEngine(
+            role: .client,
+            context: firstContainer.mainContext,
+            deviceID: firstDeviceID
+        )
+        let secondClient = SyncEngine(
+            role: .client,
+            context: secondContainer.mainContext,
+            deviceID: secondDeviceID
+        )
+        let hub = SyncEngine(role: .hub, context: hubContainer.mainContext, deviceID: UUID())
+
+        _ = try hub.receiveClientOperations(firstClient.pendingOperations())
+        _ = try hub.receiveClientOperations(secondClient.pendingOperations())
+
+        #expect(try JobRepository(context: hubContainer.mainContext).recentJobs().count == 1)
+        let changes = try hub.changes(after: 0)
+        #expect(changes.count == 1)
+        #expect(changes.allSatisfy { $0.mutation != nil })
+    }
 }
 
 private extension SpoolDTO {

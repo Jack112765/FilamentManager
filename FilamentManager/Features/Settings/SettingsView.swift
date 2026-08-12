@@ -22,17 +22,17 @@ struct SettingsView: View {
                         PrinterSettingsView(controller: controller)
                     } label: {
                         SettingsRow(
-                            title: "K2 打印机",
-                            subtitle: controller.statusText,
+                            title: "实验性打印机状态",
+                            subtitle: "不用于任务导入或扣料",
                             symbol: "printer"
                         )
                     }
                 }
 #else
                 SettingsRow(
-                    title: "K2 打印机",
-                    subtitle: "由 Mac 同步中心连接",
-                    symbol: "printer"
+                    title: "打印任务来源",
+                    subtitle: "请在任务页导入截图",
+                    symbol: "photo.badge.plus"
                 )
 #endif
             }
@@ -80,4 +80,3 @@ private struct SettingsRow: View {
         }
     }
 }
-

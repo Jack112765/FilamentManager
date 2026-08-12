@@ -5,7 +5,6 @@ enum MoonrakerClientError: Error, LocalizedError, Equatable {
     case disallowedRequest(String)
     case invalidResponse
     case httpStatus(Int)
-    case requiredObjectUnavailable(String)
 
     var errorDescription: String? {
         switch self {
@@ -13,7 +12,6 @@ enum MoonrakerClientError: Error, LocalizedError, Equatable {
         case .disallowedRequest(let path): "已阻止非只读请求：\(path)"
         case .invalidResponse: "K2 返回了无法识别的数据"
         case .httpStatus(let code): "K2 返回 HTTP \(code)"
-        case .requiredObjectUnavailable(let object): "K2 未提供 \(object)"
         }
     }
 }
@@ -26,9 +24,6 @@ struct MoonrakerConnection: Codable, Equatable, Sendable {
         URL(string: "http://\(host):\(port)")
     }
 
-    var webSocketURL: URL? {
-        URL(string: "ws://\(host):\(port)/websocket")
-    }
 }
 
 actor MoonrakerHTTPClient {
@@ -52,10 +47,6 @@ actor MoonrakerHTTPClient {
 
     func objectList() async throws -> MoonrakerObjectListResponse {
         try await get(path: "/printer/objects/list")
-    }
-
-    func currentStatus() async throws -> MoonrakerObjectQueryResponse {
-        try await get(path: "/printer/objects/query?print_stats&virtual_sdcard")
     }
 
     private func get<Response: Decodable>(path: String) async throws -> Response {
@@ -86,4 +77,3 @@ actor MoonrakerHTTPClient {
         }
     }
 }
-

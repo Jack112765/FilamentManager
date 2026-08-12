@@ -32,9 +32,22 @@ final class CoreFlowsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["PLA · 红色"].exists)
     }
 
+    func testTaskScreenOffersScreenshotImport() {
+        let app = launchApp()
+
+        let jobsTab = app.tabBars.buttons["任务"]
+        XCTAssertTrue(jobsTab.waitForExistence(timeout: 3))
+        jobsTab.tap()
+
+        XCTAssertTrue(app.navigationBars["任务"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["import-task-screenshot"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["点击右上角“导入截图”，从打印任务详情中识别记录。"].exists)
+    }
+
     private func launchApp() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing"]
+        app.terminate()
         app.launch()
         return app
     }

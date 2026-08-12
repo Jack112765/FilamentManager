@@ -55,6 +55,10 @@ struct JobConfirmationView: View {
             }
         }
         .frame(minWidth: 380, minHeight: 420)
+        .onAppear {
+            guard weightText.isEmpty, let estimated = job.totalEstimatedWeightG else { return }
+            weightText = NSDecimalNumber(decimal: estimated).stringValue
+        }
     }
 
     private func commit() {
@@ -67,4 +71,3 @@ struct JobConfirmationView: View {
         }
     }
 }
-

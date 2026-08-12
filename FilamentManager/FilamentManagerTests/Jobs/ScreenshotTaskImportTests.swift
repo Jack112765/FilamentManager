@@ -1,0 +1,198 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import FilamentManager
+#if os(iOS)
+import UIKit
+#endif
+
+@MainActor
+struct ScreenshotTaskImportTests {
+    @Test("解析中文任务详情中的状态、时长和耗材重量")
+    func parsesChineseTaskDetails() throws {
+        let drafts = ScreenshotTaskParser.parse(
+            lines: [
+                "打印详情",
+                "彩虹龙.gcode",
+                "已完成",
+                "开始时间 2026-08-12 14:30",
+                "打印时长 1小时20分钟",
+                "耗材用量 24.6 g"
+            ],
+            fingerprint: "image-a",
+            now: Date(timeIntervalSince1970: 1_786_521_600)
+        )
+
+        let draft = try #require(drafts.first)
+        #expect(drafts.count == 1)
+        #expect(draft.filename == "彩虹龙.gcode")
+        #expect(draft.status == .complete)
+        #expect(draft.printDurationSeconds == 4_800)
+        #expect(draft.estimatedWeightG == Decimal(string: "24.6"))
+        let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: draft.startedAt)
+        #expect(components.year == 2026)
+        #expect(components.month == 8)
+        #expect(components.day == 12)
+        #expect(components.hour == 14)
+        #expect(components.minute == 30)
+    }
+
+    @Test("一张列表截图中的多个文件拆分为多个草稿")
+    func parsesMultipleTasks() throws {
+        let drafts = ScreenshotTaskParser.parse(
+            lines: [
+                "打印记录",
+                "dragon.gcode",
+                "已完成",
+                "耗材 12.5g",
+                "2026-08-10 09:10",
+                "gear.3mf",
+                "打印失败",
+                "耗材 4克",
+                "2026-08-11 11:00"
+            ],
+            fingerprint: "image-b",
+            now: .now
+        )
+
+        #expect(drafts.count == 2)
+        #expect(drafts[0].filename == "dragon.gcode")
+        #expect(drafts[0].status == .complete)
+        #expect(drafts[0].estimatedWeightG == Decimal(string: "12.5"))
+        #expect(drafts[1].filename == "gear.3mf")
+        #expect(drafts[1].status == .error)
+        #expect(drafts[1].estimatedWeightG == 4)
+    }
+
+    @Test("相同截图重复导入不创建重复任务或重复用量")
+    func importsScreenshotIdempotently() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let jobs = JobRepository(context: container.mainContext)
+        let importer = ScreenshotTaskImportService(jobs: jobs)
+        let draft = ScreenshotTaskDraft(
+            sourceFingerprint: "same-image:0",
+            filename: "cube.gcode",
+            status: .complete,
+            startedAt: Date(timeIntervalSince1970: 1_000),
+            endedAt: Date(timeIntervalSince1970: 1_600),
+            printDurationSeconds: 600,
+            estimatedWeightText: "18.5",
+            recognizedText: "cube.gcode\n已完成\n耗材 18.5g"
+        )
+
+        try importer.importDrafts([draft])
+        try importer.importDrafts([draft])
+
+        let imported = try #require(jobs.recentJobs().first)
+        let usages = try jobs.usages(jobID: imported.id)
+        #expect(try jobs.recentJobs().count == 1)
+        #expect(imported.importState == .pendingConfirmation)
+        #expect(imported.totalEstimatedWeightG == Decimal(string: "18.5"))
+        #expect(usages.count == 1)
+        #expect(usages.first?.spoolID == nil)
+        #expect(usages.first?.deductionState == .pending)
+    }
+
+    @Test("不同设备导入相同截图会生成相同任务与创建操作 ID")
+    func importsSameScreenshotWithDeterministicIdentity() throws {
+        let firstContainer = try ModelContainerFactory.makeInMemory()
+        let secondContainer = try ModelContainerFactory.makeInMemory()
+        let firstJobs = JobRepository(context: firstContainer.mainContext, deviceID: UUID())
+        let secondJobs = JobRepository(context: secondContainer.mainContext, deviceID: UUID())
+        let draft = ScreenshotTaskDraft(
+            sourceFingerprint: "same-on-two-devices:0",
+            filename: "shared.gcode",
+            status: .complete,
+            startedAt: Date(timeIntervalSince1970: 2_000),
+            endedAt: Date(timeIntervalSince1970: 2_600),
+            printDurationSeconds: 600,
+            estimatedWeightText: "10",
+            recognizedText: "shared.gcode\n已完成"
+        )
+
+        try ScreenshotTaskImportService(jobs: firstJobs).importDrafts([draft])
+        try ScreenshotTaskImportService(jobs: secondJobs).importDrafts([draft])
+
+        let firstJob = try #require(firstJobs.recentJobs().first)
+        let secondJob = try #require(secondJobs.recentJobs().first)
+        let firstOperation = try #require(
+            OperationRepository(context: firstContainer.mainContext).pendingOperations().first
+        )
+        let secondOperation = try #require(
+            OperationRepository(context: secondContainer.mainContext).pendingOperations().first
+        )
+        #expect(firstJob.id == secondJob.id)
+        #expect(firstOperation.operationID == secondOperation.operationID)
+        #expect(firstOperation.entityID == firstJob.id)
+        #expect(secondOperation.entityID == secondJob.id)
+    }
+
+    @Test("列表元数据位于文件名前时仍归到正确任务")
+    func parsesMetadataBeforeFilename() throws {
+        let drafts = ScreenshotTaskParser.parse(
+            lines: [
+                "打印记录",
+                "已完成", "耗材 12.5g", "2026-08-10 09:10", "dragon.gcode",
+                "打印失败", "耗材 4克", "2026-08-11 11:00", "gear.3mf"
+            ],
+            fingerprint: "metadata-first",
+            now: .now
+        )
+
+        #expect(drafts.count == 2)
+        #expect(drafts[0].filename == "dragon.gcode")
+        #expect(drafts[0].status == .complete)
+        #expect(drafts[0].estimatedWeightG == Decimal(string: "12.5"))
+        #expect(drafts[1].filename == "gear.3mf")
+        #expect(drafts[1].status == .error)
+        #expect(drafts[1].estimatedWeightG == 4)
+    }
+
+    @Test("导入时按用户编辑后的开始时间重新计算结束时间")
+    func recalculatesEndTimeAfterReviewEdit() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let jobs = JobRepository(context: container.mainContext)
+        let editedStart = Date(timeIntervalSince1970: 10_000)
+        let draft = ScreenshotTaskDraft(
+            sourceFingerprint: "edited-time:0",
+            filename: "edited.gcode",
+            status: .complete,
+            startedAt: editedStart,
+            endedAt: Date(timeIntervalSince1970: 1_000),
+            printDurationSeconds: 900,
+            estimatedWeightText: "",
+            recognizedText: "edited.gcode"
+        )
+
+        try ScreenshotTaskImportService(jobs: jobs).importDrafts([draft])
+
+        #expect(try jobs.recentJobs().first?.endedAt == editedStart.addingTimeInterval(900))
+    }
+
+#if os(iOS)
+    @Test("Vision 在设备本地识别清晰的任务截图文字")
+    func recognizesRenderedTaskScreenshot() async throws {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1_200, height: 800))
+        let image = renderer.image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1_200, height: 800))
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 72, weight: .semibold),
+                .foregroundColor: UIColor.black
+            ]
+            NSString(string: "dragon.gcode\nCompleted\nFilament 24.6 g").draw(
+                in: CGRect(x: 70, y: 80, width: 1_060, height: 640),
+                withAttributes: attributes
+            )
+        }
+        let data = try #require(image.pngData())
+
+        let recognized = try await ScreenshotTextRecognizer.recognize(data: data)
+            .joined(separator: " ")
+            .lowercased()
+
+        #expect(recognized.contains("dragon.gcode"))
+        #expect(recognized.contains("24.6"))
+    }
+#endif
+}

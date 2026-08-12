@@ -39,11 +39,11 @@
 				FilamentManagerTests/Domain/DomainRulesTests.swift,
 				FilamentManagerTests/Domain/FilamentColorPresetTests.swift,
 				FilamentManagerTests/K2Integration/MoonrakerCoreTests.swift,
-				FilamentManagerTests/K2Integration/PrintJobImportCoordinatorTests.swift,
 				FilamentManagerTests/LANSync/SyncCoreTests.swift,
 				FilamentManagerTests/LANSync/SyncEngineTests.swift,
 				FilamentManagerTests/Performance/LazyFeatureLoadingTests.swift,
 				FilamentManagerTests/Persistence/PersistenceTests.swift,
+				FilamentManagerTests/Jobs/ScreenshotTaskImportTests.swift,
 				FilamentManagerUITests/CoreFlowsUITests.swift,
 			);
 			target = AA0000000000000000000011 /* FilamentManager */;
