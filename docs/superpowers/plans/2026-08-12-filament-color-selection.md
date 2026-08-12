@@ -28,7 +28,7 @@
 - Consumes: 无。
 - Produces: `FilamentColorPreset`, `FilamentColorPreset.classic`, `FilamentColorPreset.defaultPreset`。
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```swift
 @Test("经典颜色名称、标识唯一且 Hex 合法")
@@ -41,13 +41,13 @@ func classicColorsAreStable() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: XcodeBuildMCP `test_sim`。
 
 Expected: FAIL，提示找不到 `FilamentColorPreset`。
 
-- [ ] **Step 3: Write minimal implementation**
+- [x] **Step 3: Write minimal implementation**
 
 ```swift
 struct FilamentColorPreset: Identifiable, Hashable, Sendable {
@@ -75,7 +75,7 @@ struct FilamentColorPreset: Identifiable, Hashable, Sendable {
 }
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: XcodeBuildMCP `test_sim`。
 
@@ -90,7 +90,7 @@ Expected: 新增单元测试 PASS。
 - Consumes: `FilamentColorPreset.classic`、`Color.init(hex:)`。
 - Produces: `ClassicColorPicker`，点击时通过两个 `@Binding` 同步名称和 Hex。
 
-- [ ] **Step 1: Add color picker interaction**
+- [x] **Step 1: Add color picker interaction**
 
 ```swift
 struct ClassicColorPicker: View {
@@ -116,11 +116,11 @@ struct ClassicColorPicker: View {
 }
 ```
 
-- [ ] **Step 2: Add selection and accessibility state**
+- [x] **Step 2: Add selection and accessibility state**
 
 每个按钮使用 `color-preset-<id>` 标识；名称和 Hex 都相等时显示描边与勾选图标。
 
-- [ ] **Step 3: Build for iOS Simulator**
+- [x] **Step 3: Build for iOS Simulator**
 
 Run: XcodeBuildMCP `build_sim`。
 
@@ -135,7 +135,7 @@ Expected: BUILD SUCCEEDED。
 - Consumes: `spool-brand`、`color-preset-black`、`save-spool` 可访问性标识。
 - Produces: `testCreatesFilamentSpoolUsingClassicColor()`。
 
-- [ ] **Step 1: Replace keyboard-dependent color entry**
+- [x] **Step 1: Replace keyboard-dependent color entry**
 
 ```swift
 let brandValue = "CFS"
@@ -145,11 +145,11 @@ app.buttons["color-preset-black"].tap()
 app.buttons["save-spool"].tap()
 ```
 
-- [ ] **Step 2: Assert the saved row**
+- [x] **Step 2: Assert the saved row**
 
 等待 `PLA · 黑色` 出现，并验证包含已输入的短品牌 `CFS`。
 
-- [ ] **Step 3: Run the full test suite**
+- [x] **Step 3: Run the full test suite**
 
 Run: XcodeBuildMCP `test_sim`。
 
@@ -164,13 +164,13 @@ Expected: 所有单元测试和 UI 测试通过，0 failures。
 - Consumes: 已通过测试的工程。
 - Produces: 可由 Xcode 26 打开并安装到 iPhone 的压缩包。
 
-- [ ] **Step 1: Run a clean simulator build and launch**
+- [x] **Step 1: Run a clean simulator build and launch**
 
 Run: XcodeBuildMCP `clean`，随后 `build_run_sim`。
 
 Expected: 应用在 iOS 26 模拟器启动，库存页可见。
 
-- [ ] **Step 2: Recheck launch timing**
+- [x] **Step 2: Recheck launch timing**
 
 连续启动三次并记录 XcodeBuildMCP 工具耗时，与优化前约 1.80 秒基线比较。
 

@@ -14,7 +14,6 @@ final class JobsViewModel {
     init(jobs: JobRepository, inventory: InventoryRepository) {
         jobsRepository = jobs
         self.inventory = inventory
-        refresh()
     }
 
     var pendingJobs: [PrintJobModel] {

@@ -4,13 +4,19 @@ import SwiftUI
 @main
 struct FilamentManagerApp: App {
     @State private var dependencies: AppDependencies
+    private let isUITesting: Bool
 #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
 #endif
 
     init() {
+        isUITesting = ProcessInfo.processInfo.arguments.contains("-ui-testing")
         do {
-            _dependencies = State(initialValue: try AppDependencies.makeDefault())
+            _dependencies = State(
+                initialValue: try isUITesting
+                    ? AppDependencies.makeInMemory()
+                    : AppDependencies.makeDefault()
+            )
         } catch {
             fatalError("无法创建本地数据库：\(error)")
         }
@@ -21,10 +27,13 @@ struct FilamentManagerApp: App {
             RootView(dependencies: dependencies)
                 .modelContainer(dependencies.modelContainer)
                 .task {
-                    dependencies.startServices()
+                    if !isUITesting {
+                        dependencies.startServices()
+                    }
                 }
 #if os(iOS)
                 .onChange(of: scenePhase) { _, phase in
+                    guard !isUITesting else { return }
                     if phase == .active {
                         dependencies.startServices()
                     } else {

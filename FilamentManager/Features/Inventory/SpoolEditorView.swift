@@ -8,8 +8,9 @@ struct SpoolEditorView: View {
     @State private var brand = ""
     @State private var productLine = ""
     @State private var material = MaterialType.pla
-    @State private var colorName = ""
-    @State private var colorHex = "#2F80ED"
+    @State private var colorName = FilamentColorPreset.defaultPreset.name
+    @State private var colorHex = FilamentColorPreset.defaultPreset.hex
+    @State private var showsCustomColor = false
     @State private var nominalWeight = "1000"
     @State private var remainingWeight = "1000"
     @State private var emptySpoolWeight = ""
@@ -25,8 +26,16 @@ struct SpoolEditorView: View {
         _brand = State(initialValue: spool?.brand ?? "")
         _productLine = State(initialValue: spool?.productLine ?? "")
         _material = State(initialValue: spool?.materialType ?? .pla)
-        _colorName = State(initialValue: spool?.colorName ?? "")
-        _colorHex = State(initialValue: spool?.colorHex ?? "#2F80ED")
+        _colorName = State(initialValue: spool?.colorName ?? FilamentColorPreset.defaultPreset.name)
+        _colorHex = State(initialValue: spool?.colorHex ?? FilamentColorPreset.defaultPreset.hex)
+        _showsCustomColor = State(
+            initialValue: spool.map { spool in
+                !FilamentColorPreset.classic.contains { preset in
+                    preset.name == spool.colorName
+                        && preset.hex.caseInsensitiveCompare(spool.colorHex) == .orderedSame
+                }
+            } ?? false
+        )
         _nominalWeight = State(
             initialValue: spool.map { NSDecimalNumber(decimal: $0.nominalNetWeightG).stringValue } ?? "1000"
         )
@@ -89,12 +98,24 @@ struct SpoolEditorView: View {
                             Text(item.rawValue).tag(item)
                         }
                     }
-                    TextField("颜色名称", text: $colorName)
-                        .accessibilityIdentifier("spool-color")
-                    TextField("颜色 Hex", text: $colorHex)
+                }
+
+                Section {
+                    ClassicColorPicker(colorName: $colorName, colorHex: $colorHex)
+
+                    DisclosureGroup("自定义颜色", isExpanded: $showsCustomColor) {
+                        TextField("颜色名称", text: $colorName)
+                            .accessibilityIdentifier("spool-color")
+                        TextField("颜色 Hex", text: $colorHex)
+                            .accessibilityIdentifier("spool-color-hex")
 #if os(iOS)
-                        .textInputAutocapitalization(.characters)
+                            .textInputAutocapitalization(.characters)
 #endif
+                    }
+                } header: {
+                    Text("颜色")
+                } footer: {
+                    Text("K2/CFS 颜色仅在打印机返回经过验证的槽位信息时作为建议。")
                 }
 
                 Section("重量与材料") {
@@ -152,6 +173,66 @@ struct SpoolEditorView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+private struct ClassicColorPicker: View {
+    @Binding var colorName: String
+    @Binding var colorHex: String
+
+    private let columns = [GridItem(.adaptive(minimum: 64), spacing: 8)]
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(FilamentColorPreset.classic) { preset in
+                Button {
+                    colorName = preset.name
+                    colorHex = preset.hex
+                } label: {
+                    VStack(spacing: 5) {
+                        ZStack {
+                            Circle()
+                                .fill(Color(hex: preset.hex))
+                                .overlay(Circle().stroke(.secondary.opacity(0.35)))
+
+                            if isSelected(preset) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, Color.accentColor)
+                            }
+                        }
+                        .frame(width: 30, height: 30)
+
+                        Text(preset.name)
+                            .font(.caption)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .padding(.vertical, 4)
+                    .background(
+                        isSelected(preset) ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.07),
+                        in: RoundedRectangle(cornerRadius: 10)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(
+                                isSelected(preset) ? Color.accentColor : Color.clear,
+                                lineWidth: 1.5
+                            )
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("选择\(preset.name)")
+                .accessibilityValue(isSelected(preset) ? "已选择" : "未选择")
+                .accessibilityIdentifier("color-preset-\(preset.id)")
+            }
+        }
+    }
+
+    private func isSelected(_ preset: FilamentColorPreset) -> Bool {
+        preset.name == colorName
+            && preset.hex.caseInsensitiveCompare(colorHex) == .orderedSame
     }
 }
 

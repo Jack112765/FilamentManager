@@ -21,7 +21,6 @@ final class CFSViewModel {
     init(service: CFSSlotService, inventory: InventoryRepository) {
         self.service = service
         self.inventory = inventory
-        refresh()
     }
 
     func refresh() {

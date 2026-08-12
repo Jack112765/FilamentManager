@@ -23,7 +23,6 @@ final class InventoryViewModel {
         self.inventory = inventory
         templatesRepository = templates
         slotsService = slots
-        refresh()
     }
 
     var filteredSpools: [FilamentSpoolModel] {
