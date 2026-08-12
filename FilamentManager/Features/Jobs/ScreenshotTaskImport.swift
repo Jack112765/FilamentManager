@@ -46,6 +46,58 @@ struct ScreenshotTaskDraft: Identifiable, Equatable, Sendable {
     }
 }
 
+struct FilamentAllocationDraft: Identifiable, Equatable, Sendable {
+    let id: UUID
+    var spoolID: UUID?
+    var weightText: String
+
+    init(id: UUID = UUID(), spoolID: UUID? = nil, weightText: String = "") {
+        self.id = id
+        self.spoolID = spoolID
+        self.weightText = weightText
+    }
+
+    var weightG: Decimal? {
+        let normalized = weightText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard let value = Decimal(string: normalized, locale: Locale(identifier: "en_US_POSIX")),
+              value > 0
+        else { return nil }
+        return value
+    }
+
+    var isComplete: Bool {
+        spoolID != nil && weightG != nil
+    }
+
+    func allocation(slotIndex: Int) -> FilamentAllocation? {
+        guard let spoolID, let weightG else { return nil }
+        return FilamentAllocation(slotIndex: slotIndex, spoolID: spoolID, weightG: weightG)
+    }
+}
+
+struct ScreenshotTaskSubmission: Equatable, Sendable {
+    var draft: ScreenshotTaskDraft
+    var colorMode: PrintColorMode
+    var allocations: [FilamentAllocationDraft]
+
+    init(
+        draft: ScreenshotTaskDraft,
+        colorMode: PrintColorMode = .single,
+        allocations: [FilamentAllocationDraft] = [FilamentAllocationDraft()]
+    ) {
+        self.draft = draft
+        self.colorMode = colorMode
+        self.allocations = allocations
+    }
+}
+
+enum ScreenshotTaskImportIntent: Sendable {
+    case savePending
+    case confirmDeduction
+}
+
 enum ScreenshotTaskParser {
     static func parse(
         lines rawLines: [String],
@@ -333,32 +385,7 @@ final class ScreenshotTaskImportService {
             guard !filename.isEmpty else { throw ScreenshotImportError.missingFilename }
             let externalKey = "screenshot:\(draft.sourceFingerprint)"
             guard try jobs.job(externalKey: externalKey) == nil else { continue }
-            let jobID = StableUUID.make(namespace: "screenshot-job", value: externalKey)
-            let operationID = StableUUID.make(namespace: "screenshot-job-create", value: externalKey)
-            let endedAt: Date? = switch draft.status {
-            case .complete, .cancelled, .error:
-                draft.printDurationSeconds > 0
-                    ? draft.startedAt.addingTimeInterval(draft.printDurationSeconds)
-                    : draft.startedAt
-            case .printing, .unknown:
-                nil
-            }
-            let job = try jobs.upsertJob(
-                PrintJobDraft(
-                    printerID: Self.screenshotPrinterID,
-                    externalJobKey: externalKey,
-                    filename: filename,
-                    status: draft.status,
-                    startedAt: draft.startedAt,
-                    endedAt: endedAt,
-                    printDurationSeconds: draft.printDurationSeconds,
-                    totalFilamentLengthMM: nil,
-                    totalEstimatedWeightG: draft.estimatedWeightG,
-                    importState: .pendingConfirmation
-                ),
-                id: jobID,
-                operationID: operationID
-            )
+            let job = try upsertJob(for: draft, colorMode: .single)
             if let weight = draft.estimatedWeightG {
                 try jobs.addUsage(
                     jobID: job.id,
@@ -370,12 +397,81 @@ final class ScreenshotTaskImportService {
             }
         }
     }
+
+    func importSubmissions(
+        _ submissions: [ScreenshotTaskSubmission],
+        intent: ScreenshotTaskImportIntent
+    ) throws {
+        for submission in submissions {
+            let filename = submission.draft.filename.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !filename.isEmpty else { throw ScreenshotImportError.missingFilename }
+            let job = try upsertJob(for: submission.draft, colorMode: submission.colorMode)
+            let allocations = submission.allocations.enumerated().compactMap { index, draft in
+                draft.allocation(slotIndex: index)
+            }
+
+            switch intent {
+            case .savePending:
+                try jobs.savePendingAllocations(
+                    jobID: job.id,
+                    mode: submission.colorMode,
+                    allocations: allocations
+                )
+            case .confirmDeduction:
+                guard allocations.count == submission.allocations.count else {
+                    throw ScreenshotImportError.incompleteAllocation
+                }
+                try jobs.confirmAllocations(
+                    jobID: job.id,
+                    mode: submission.colorMode,
+                    allocations: allocations
+                )
+            }
+        }
+    }
+
+    private func upsertJob(
+        for draft: ScreenshotTaskDraft,
+        colorMode: PrintColorMode
+    ) throws -> PrintJobModel {
+        let filename = draft.filename.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !filename.isEmpty else { throw ScreenshotImportError.missingFilename }
+        let externalKey = "screenshot:\(draft.sourceFingerprint)"
+        let jobID = StableUUID.make(namespace: "screenshot-job", value: externalKey)
+        let operationID = StableUUID.make(namespace: "screenshot-job-create", value: externalKey)
+        let endedAt: Date? = switch draft.status {
+        case .complete, .cancelled, .error:
+            draft.printDurationSeconds > 0
+                ? draft.startedAt.addingTimeInterval(draft.printDurationSeconds)
+                : draft.startedAt
+        case .printing, .unknown:
+            nil
+        }
+        return try jobs.upsertJob(
+            PrintJobDraft(
+                printerID: Self.screenshotPrinterID,
+                externalJobKey: externalKey,
+                filename: filename,
+                status: draft.status,
+                startedAt: draft.startedAt,
+                endedAt: endedAt,
+                printDurationSeconds: draft.printDurationSeconds,
+                totalFilamentLengthMM: nil,
+                totalEstimatedWeightG: draft.estimatedWeightG,
+                importState: .pendingConfirmation,
+                colorMode: colorMode
+            ),
+            id: jobID,
+            operationID: operationID
+        )
+    }
 }
 
 enum ScreenshotImportError: Error, LocalizedError {
     case noRecognizedText
     case missingFilename
     case unreadableImage
+    case incompleteAllocation
 
     var errorDescription: String? {
         switch self {
@@ -385,6 +481,8 @@ enum ScreenshotImportError: Error, LocalizedError {
             "任务名称不能为空。"
         case .unreadableImage:
             "无法读取所选图片，请重新选择。"
+        case .incompleteAllocation:
+            "请为每一行选择耗材卷并填写大于 0 克的用量。"
         }
     }
 }

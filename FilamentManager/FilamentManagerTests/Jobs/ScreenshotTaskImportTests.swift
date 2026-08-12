@@ -169,6 +169,77 @@ struct ScreenshotTaskImportTests {
         #expect(try jobs.recentJobs().first?.endedAt == editedStart.addingTimeInterval(900))
     }
 
+    @Test("截图提交默认是单色且包含一条空分配")
+    func submissionDefaultsToSingleColor() {
+        let submission = ScreenshotTaskSubmission(draft: taskDraft(fingerprint: "default:0"))
+
+        #expect(submission.colorMode == .single)
+        #expect(submission.allocations.count == 1)
+        #expect(submission.allocations.first?.spoolID == nil)
+        #expect(submission.allocations.first?.weightG == nil)
+    }
+
+    @Test("截图暂存会保存完整关联但不扣库存")
+    func savesScreenshotAllocationsAsPending() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let firstSpool = try inventory.createSpool(.screenshotSample, operationID: UUID())
+        var secondDraft = SpoolDraft.screenshotSample
+        secondDraft.colorName = "黄色"
+        secondDraft.colorHex = "#FFFF00"
+        let secondSpool = try inventory.createSpool(secondDraft, operationID: UUID())
+        let submission = ScreenshotTaskSubmission(
+            draft: taskDraft(fingerprint: "pending:0"),
+            colorMode: .multi,
+            allocations: [
+                FilamentAllocationDraft(spoolID: firstSpool.id, weightText: "9"),
+                FilamentAllocationDraft(spoolID: secondSpool.id, weightText: "6.5")
+            ]
+        )
+
+        try ScreenshotTaskImportService(jobs: jobs).importSubmissions(
+            [submission],
+            intent: .savePending
+        )
+
+        let job = try #require(jobs.recentJobs().first)
+        let usages = try jobs.usages(jobID: job.id)
+        #expect(job.importState == .pendingConfirmation)
+        #expect(job.colorMode == .multi)
+        #expect(usages.map(\.spoolID) == [firstSpool.id, secondSpool.id])
+        #expect(usages.map(\.estimatedWeightG) == [9, Decimal(string: "6.5")])
+        #expect(firstSpool.remainingWeightG == 1_000)
+        #expect(secondSpool.remainingWeightG == 1_000)
+    }
+
+    @Test("截图核对完成后可以直接确认多卷扣减")
+    func confirmsScreenshotAllocationsImmediately() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let firstSpool = try inventory.createSpool(.screenshotSample, operationID: UUID())
+        let secondSpool = try inventory.createSpool(.screenshotSample, operationID: UUID())
+        let submission = ScreenshotTaskSubmission(
+            draft: taskDraft(fingerprint: "confirm:0"),
+            colorMode: .multi,
+            allocations: [
+                FilamentAllocationDraft(spoolID: firstSpool.id, weightText: "14"),
+                FilamentAllocationDraft(spoolID: secondSpool.id, weightText: "11")
+            ]
+        )
+        let importer = ScreenshotTaskImportService(jobs: jobs)
+
+        try importer.importSubmissions([submission], intent: .confirmDeduction)
+        try importer.importSubmissions([submission], intent: .confirmDeduction)
+
+        let job = try #require(jobs.recentJobs().first)
+        #expect(job.importState == .confirmed)
+        #expect(firstSpool.remainingWeightG == 986)
+        #expect(secondSpool.remainingWeightG == 989)
+        #expect(try jobs.usages(jobID: job.id).count == 2)
+    }
+
 #if os(iOS)
     @Test("Vision 在设备本地识别清晰的任务截图文字")
     func recognizesRenderedTaskScreenshot() async throws {
@@ -195,4 +266,34 @@ struct ScreenshotTaskImportTests {
         #expect(recognized.contains("24.6"))
     }
 #endif
+
+    private func taskDraft(fingerprint: String) -> ScreenshotTaskDraft {
+        ScreenshotTaskDraft(
+            sourceFingerprint: fingerprint,
+            filename: "multi-color.gcode",
+            status: .complete,
+            startedAt: Date(timeIntervalSince1970: 20_000),
+            endedAt: Date(timeIntervalSince1970: 20_600),
+            printDurationSeconds: 600,
+            estimatedWeightText: "100",
+            recognizedText: "multi-color.gcode\n耗材 100g"
+        )
+    }
+}
+
+private extension SpoolDraft {
+    static let screenshotSample = SpoolDraft(
+        brand: "Test",
+        productLine: "PLA",
+        materialType: .pla,
+        colorName: "白色",
+        colorHex: "#FFFFFF",
+        diameterMM: 1.75,
+        densityGPerCM3: 1.24,
+        nominalNetWeightG: 1_000,
+        remainingWeightG: 1_000,
+        emptySpoolWeightG: nil,
+        lotNumber: "",
+        notes: ""
+    )
 }
