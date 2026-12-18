@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct SpoolEditorView: View {
     let viewModel: InventoryViewModel
@@ -52,10 +55,11 @@ struct SpoolEditorView: View {
     }
 
     private var draft: SpoolDraft? {
-        guard let nominal = Decimal(string: nominalWeight),
-              let remaining = Decimal(string: remainingWeight),
-              let densityValue = Decimal(string: density)
+        guard let nominal = DecimalFormatting.parseInput(nominalWeight),
+              let remaining = DecimalFormatting.parseInput(remainingWeight),
+              let densityValue = DecimalFormatting.parseInput(density)
         else { return nil }
+        let resolvedStatus: SpoolStatus = remaining == 0 ? .empty : (status == .empty ? .open : status)
         return SpoolDraft(
             brand: brand,
             productLine: productLine,
@@ -66,10 +70,10 @@ struct SpoolEditorView: View {
             densityGPerCM3: densityValue,
             nominalNetWeightG: nominal,
             remainingWeightG: remaining,
-            emptySpoolWeightG: Decimal(string: emptySpoolWeight),
+            emptySpoolWeightG: DecimalFormatting.parseInput(emptySpoolWeight),
             lotNumber: lotNumber,
             notes: notes,
-            status: status
+            status: resolvedStatus
         )
     }
 
@@ -142,23 +146,31 @@ struct SpoolEditorView: View {
                         .accessibilityIdentifier("save-spool")
                 }
             }
-            .alert("无法保存", isPresented: .constant(errorMessage != nil)) {
+            .alert(
+                "无法保存",
+                isPresented: Binding(
+                    get: { errorMessage != nil },
+                    set: { if !$0 { errorMessage = nil } }
+                )
+            ) {
                 Button("好") { errorMessage = nil }
             } message: {
                 Text(errorMessage ?? "")
             }
         }
+#if os(macOS)
         .frame(minWidth: 380, minHeight: 520)
+#endif
     }
 
     private func apply(_ template: FilamentTemplateModel) {
         brand = template.brand
         productLine = template.productLine
         material = template.materialType
-        nominalWeight = template.nominalNetWeightG.formatted(.number)
+        nominalWeight = DecimalFormatting.plainString(template.nominalNetWeightG)
         remainingWeight = nominalWeight
-        density = template.densityGPerCM3.formatted()
-        emptySpoolWeight = template.emptySpoolWeightG?.formatted(.number) ?? ""
+        density = DecimalFormatting.plainDoubleString(template.densityGPerCM3)
+        emptySpoolWeight = template.emptySpoolWeightG.map(DecimalFormatting.plainString) ?? ""
     }
 
     private func save() {
@@ -249,6 +261,29 @@ struct DecimalField: View {
         TextField(title, text: $text)
 #if os(iOS)
             .keyboardType(.decimalPad)
+#endif
+    }
+}
+
+extension View {
+    /// 为移动端数字键盘提供收起按钮，避免底部确认操作被键盘长期遮挡。
+    func keyboardDismissToolbar() -> some View {
+#if os(iOS)
+        toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder),
+                        to: nil,
+                        from: nil,
+                        for: nil
+                    )
+                }
+            }
+        }
+#else
+        self
 #endif
     }
 }

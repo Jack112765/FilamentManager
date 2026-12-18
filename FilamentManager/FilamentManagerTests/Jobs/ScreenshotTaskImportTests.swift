@@ -415,6 +415,183 @@ struct ScreenshotTaskImportTests {
         #expect(state.isReadyForConfirmation)
     }
 
+    @Test("多条截图任务共用同一卷耗材且累计超出剩余量时全部拒绝且不扣料")
+    func rejectsBatchScreenshotConfirmationWhenCombinedWeightExceedsSpool() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        var spoolDraft = SpoolDraft.screenshotSample
+        spoolDraft.remainingWeightG = 100
+        let spool = try inventory.createSpool(spoolDraft, operationID: UUID())
+        let first = ScreenshotTaskSubmission(
+            draft: taskDraft(fingerprint: "batch-1:0"),
+            colorMode: .single,
+            allocations: [FilamentAllocationDraft(spoolID: spool.id, weightText: "60")]
+        )
+        let second = ScreenshotTaskSubmission(
+            draft: taskDraft(fingerprint: "batch-2:0"),
+            colorMode: .single,
+            allocations: [FilamentAllocationDraft(spoolID: spool.id, weightText: "60")]
+        )
+        let importer = ScreenshotTaskImportService(jobs: jobs)
+
+        #expect(throws: JobRepositoryError.insufficientInventory) {
+            try importer.importSubmissions([first, second], intent: .confirmDeduction)
+        }
+
+        #expect(try jobs.recentJobs().isEmpty)
+        #expect(spool.remainingWeightG == 100)
+    }
+
+    @Test("K2 历史同步导入已完结任务、跳过打印中任务且不覆盖已忽略记录")
+    func syncsK2HistoryIdempotentlyAndRespectsIgnoredJobs() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        var spoolDraft = SpoolDraft.screenshotSample
+        spoolDraft.remainingWeightG = 500
+        let spool = try inventory.createSpool(spoolDraft, operationID: UUID())
+        let syncService = K2JobSyncService(jobs: jobs)
+        let remoteJobs = [
+            MoonrakerHistoryJobDTO(
+                jobID: "00007D",
+                filename: "结构07.stl_PLA_40m48s.gcode",
+                status: "completed",
+                startTime: 1_795_620_592.69,
+                endTime: 1_795_623_225.04,
+                printDuration: 2_589.92,
+                filamentUsedMM: 3_250.34
+            ),
+            MoonrakerHistoryJobDTO(
+                jobID: "00007C",
+                filename: "爪子.stl_PLA_15m2s.gcode",
+                status: "completed",
+                startTime: 1_795_589_016.95,
+                endTime: 1_795_590_131.63,
+                printDuration: 1_069.46,
+                filamentUsedMM: 645.22
+            ),
+            MoonrakerHistoryJobDTO(
+                jobID: "00007E",
+                filename: "printing.gcode",
+                status: "in_progress",
+                startTime: 1_795_624_000.0,
+                endTime: nil,
+                printDuration: 30,
+                filamentUsedMM: 120
+            )
+        ]
+
+        let firstSummary = try syncService.importRemoteJobs(remoteJobs, hostname: "K2-9859")
+        #expect(firstSummary.importedCount == 2)
+        #expect(firstSummary.skippedActiveCount == 1)
+        let pending = try jobs.pendingJobs()
+        #expect(pending.count == 2)
+        #expect(pending.first?.totalEstimatedWeightG == Decimal(string: "9.7"))
+
+        // 忽略第一条任务并验证再次同步不会将其重新拉回待确认
+        try jobs.ignorePendingJob(jobID: pending[0].id)
+        let secondSummary = try syncService.importRemoteJobs(remoteJobs, hostname: "K2-9859")
+        #expect(secondSummary.importedCount == 0)
+        #expect(secondSummary.skippedExistingCount == 2)
+        #expect(try jobs.pendingJobs().count == 1)
+
+        // 批量忽略剩余待确认任务不会扣减库存
+        let ignoredCount = try jobs.ignoreAllPendingJobs()
+        #expect(ignoredCount == 1)
+        #expect(try jobs.pendingJobs().isEmpty)
+        #expect(spool.remainingWeightG == 500)
+    }
+
+    @Test("已忽略的 K2 任务恢复到待确认后可以重新完成耗材扣减")
+    func reopensIgnoredK2JobAndConfirmsDeduction() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        var spoolDraft = SpoolDraft.screenshotSample
+        spoolDraft.remainingWeightG = 500
+        let spool = try inventory.createSpool(spoolDraft, operationID: UUID())
+        let syncService = K2JobSyncService(jobs: jobs)
+        let remoteJob = MoonrakerHistoryJobDTO(
+            jobID: "00009A",
+            filename: "bracket.gcode",
+            status: "completed",
+            startTime: 1_795_620_000.0,
+            endTime: 1_795_621_000.0,
+            printDuration: 1_000,
+            filamentUsedMM: 2_000
+        )
+
+        _ = try syncService.importRemoteJobs([remoteJob], hostname: "K2-9859")
+        let pendingJob = try #require(jobs.pendingJobs().first)
+        try jobs.ignorePendingJob(jobID: pendingJob.id)
+        #expect(try jobs.pendingJobs().isEmpty)
+        #expect(pendingJob.importState == .confirmed)
+
+        try jobs.revertConfirmedJob(jobID: pendingJob.id)
+        #expect(pendingJob.importState == .pendingConfirmation)
+        #expect(try jobs.pendingJobs().count == 1)
+
+        try jobs.confirmAllocations(
+            jobID: pendingJob.id,
+            mode: .single,
+            allocations: [FilamentAllocation(slotIndex: 0, spoolID: spool.id, weightG: 6)]
+        )
+        #expect(pendingJob.importState == .confirmed)
+        #expect(spool.remainingWeightG == 494)
+    }
+
+    @Test("手动任务、截图草稿、单卷用量与 OCR 解析均正确处理千位分隔符并拒绝非法后缀")
+    func parsesGroupedWeightsAndDurationsAcrossJobDraftsAndOCR() throws {
+        // ManualPrintJobDraft
+        #expect(ManualPrintJobDraft(filename: "a", estimatedWeightText: "1,000").estimatedWeightG == 1_000)
+        #expect(ManualPrintJobDraft(filename: "a", estimatedWeightText: "1,234.5").estimatedWeightG == Decimal(string: "1234.5"))
+        #expect(ManualPrintJobDraft(filename: "a", estimatedWeightText: "1 000").estimatedWeightG == 1_000)
+        #expect(ManualPrintJobDraft(filename: "a", estimatedWeightText: "100g").estimatedWeightG == nil)
+        #expect(!ManualPrintJobDraft(filename: "a", estimatedWeightText: "100g").hasValidEstimatedWeight)
+        #expect(ManualPrintJobDraft(filename: "a", estimatedWeightText: "1.2.3").estimatedWeightG == nil)
+
+        // ScreenshotTaskDraft
+        #expect(taskDraft(fingerprint: "w1", weightText: "1,000").estimatedWeightG == 1_000)
+        #expect(taskDraft(fingerprint: "w2", weightText: "1,234.5").estimatedWeightG == Decimal(string: "1234.5"))
+        #expect(taskDraft(fingerprint: "w3", weightText: "1 000").estimatedWeightG == 1_000)
+        #expect(taskDraft(fingerprint: "w4", weightText: "100g").estimatedWeightG == nil)
+
+        // FilamentAllocationDraft
+        let spoolID = UUID()
+        #expect(FilamentAllocationDraft(spoolID: spoolID, weightText: "1,000").weightG == 1_000)
+        #expect(FilamentAllocationDraft(spoolID: spoolID, weightText: "1,234.5").weightG == Decimal(string: "1234.5"))
+        #expect(FilamentAllocationDraft(spoolID: spoolID, weightText: "1 000").weightG == 1_000)
+        #expect(FilamentAllocationDraft(spoolID: spoolID, weightText: "100g").weightG == nil)
+
+        // ScreenshotTaskParser OCR（重量与时长千位分组）
+        let fixedNow = Date(timeIntervalSince1970: 1_786_521_600)
+        let cases: [(line: String, expectedWeight: String)] = [
+            ("耗材用量：1,000 g", "1000"),
+            ("耗材用量：1,234.5 g", "1234.5"),
+            ("耗材用量：1,000,000 g", "1000000"),
+            ("耗材用量：1.234,5 g", "1234.5")
+        ]
+        for (index, item) in cases.enumerated() {
+            let parsed = ScreenshotTaskParser.parse(
+                lines: ["part_\(index).gcode", "已完成", item.line],
+                fingerprint: "ocr-weight-\(index)",
+                now: fixedNow
+            )
+            let draft = try #require(parsed.first)
+            #expect(draft.estimatedWeightText == item.expectedWeight)
+            #expect(draft.estimatedWeightG == Decimal(string: item.expectedWeight))
+        }
+
+        let durationParsed = ScreenshotTaskParser.parse(
+            lines: ["long_job.gcode", "已完成", "打印时长：1,000 分钟", "耗材用量：50 g"],
+            fingerprint: "ocr-duration-1000",
+            now: fixedNow
+        )
+        let durationDraft = try #require(durationParsed.first)
+        #expect(durationDraft.printDurationSeconds == 60_000)
+    }
+
 #if os(iOS)
     @Test("Vision 在设备本地识别清晰的任务截图文字")
     func recognizesRenderedTaskScreenshot() async throws {
@@ -442,7 +619,7 @@ struct ScreenshotTaskImportTests {
     }
 #endif
 
-    private func taskDraft(fingerprint: String) -> ScreenshotTaskDraft {
+    private func taskDraft(fingerprint: String, weightText: String = "100") -> ScreenshotTaskDraft {
         ScreenshotTaskDraft(
             sourceFingerprint: fingerprint,
             filename: "multi-color.gcode",
@@ -450,7 +627,7 @@ struct ScreenshotTaskImportTests {
             startedAt: Date(timeIntervalSince1970: 20_000),
             endedAt: Date(timeIntervalSince1970: 20_600),
             printDurationSeconds: 600,
-            estimatedWeightText: "100",
+            estimatedWeightText: weightText,
             recognizedText: "multi-color.gcode\n耗材 100g"
         )
     }

@@ -14,6 +14,7 @@ struct SpoolRow: View {
             Circle()
                 .fill(Color(hex: spool.colorHex))
                 .frame(width: 34, height: 34)
+                .opacity(spool.status == .empty ? 0.45 : 1)
                 .overlay(Circle().stroke(.secondary.opacity(0.25)))
                 .accessibilityLabel("颜色：\(spool.colorName)")
 
@@ -25,7 +26,14 @@ struct SpoolRow: View {
                         Text(spool.productLine)
                             .foregroundStyle(.secondary)
                     }
-                    if let slotName {
+                    if spool.status == .empty {
+                        Text("已耗尽")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.secondary.opacity(0.16), in: Capsule())
+                    } else if let slotName {
                         Text(slotName)
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 6)
@@ -38,14 +46,14 @@ struct SpoolRow: View {
                     .foregroundStyle(.secondary)
                 HStack {
                     ProgressView(value: progress)
-                    Text("\(spool.remainingWeightMG / 1_000) g")
+                    Text("\(DecimalFormatting.plainString(spool.remainingWeightG)) g")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityValue("剩余 \(spool.remainingWeightMG / 1_000) 克，百分之 \(Int(progress * 100))")
+        .accessibilityValue("剩余 \(DecimalFormatting.plainString(spool.remainingWeightG)) 克，百分之 \(Int(progress * 100))")
     }
 }
 

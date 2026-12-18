@@ -24,31 +24,35 @@ struct TemplateEditorView: View {
         _productLine = State(initialValue: template?.productLine ?? "")
         _material = State(initialValue: template?.materialType ?? .pla)
         _nominalWeight = State(
-            initialValue: template?.nominalNetWeightG.formatted(.number) ?? "1000"
+            initialValue: template.map { DecimalFormatting.plainString($0.nominalNetWeightG) } ?? "1000"
         )
         _emptyWeight = State(
-            initialValue: template?.emptySpoolWeightG?.formatted(.number) ?? ""
+            initialValue: template?.emptySpoolWeightG.map(DecimalFormatting.plainString) ?? ""
         )
-        _density = State(initialValue: template?.densityGPerCM3.formatted() ?? "1.24")
+        _density = State(
+            initialValue: template.map { DecimalFormatting.plainDoubleString($0.densityGPerCM3) } ?? "1.24"
+        )
     }
 
     private var draft: TemplateDraft? {
-        guard !name.isEmpty,
-              !brand.isEmpty,
-              let nominal = Decimal(string: nominalWeight),
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedBrand = brand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty,
+              !trimmedBrand.isEmpty,
+              let nominal = DecimalFormatting.parseInput(nominalWeight),
               nominal > 0,
-              let densityValue = Decimal(string: density),
+              let densityValue = DecimalFormatting.parseInput(density),
               densityValue > 0
         else { return nil }
         return TemplateDraft(
-            name: name,
-            brand: brand,
+            name: trimmedName,
+            brand: trimmedBrand,
             productLine: productLine,
             materialType: material,
             diameterMM: 1.75,
             densityGPerCM3: densityValue,
             nominalNetWeightG: nominal,
-            emptySpoolWeightG: Decimal(string: emptyWeight)
+            emptySpoolWeightG: DecimalFormatting.parseInput(emptyWeight)
         )
     }
 
@@ -84,12 +88,20 @@ struct TemplateEditorView: View {
                     .disabled(draft == nil)
                 }
             }
-            .alert("无法保存", isPresented: .constant(errorMessage != nil)) {
+            .alert(
+                "无法保存",
+                isPresented: Binding(
+                    get: { errorMessage != nil },
+                    set: { if !$0 { errorMessage = nil } }
+                )
+            ) {
                 Button("好") { errorMessage = nil }
             } message: {
                 Text(errorMessage ?? "")
             }
         }
+#if os(macOS)
         .frame(minWidth: 360, minHeight: 420)
+#endif
     }
 }

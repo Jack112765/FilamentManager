@@ -1,6 +1,12 @@
 import Foundation
 import Observation
 
+enum InventoryStatusFilter: Sendable {
+    case all
+    case available
+    case depleted
+}
+
 @MainActor
 @Observable
 final class InventoryViewModel {
@@ -12,6 +18,7 @@ final class InventoryViewModel {
     var templates: [FilamentTemplateModel] = []
     var searchText = ""
     var materialFilter: MaterialType?
+    var statusFilter: InventoryStatusFilter = .all
     var errorMessage: String?
     private var slotNamesBySpoolID: [UUID: String] = [:]
 
@@ -27,6 +34,11 @@ final class InventoryViewModel {
 
     var filteredSpools: [FilamentSpoolModel] {
         spools.filter { spool in
+            let matchesStatus = switch statusFilter {
+            case .all: true
+            case .available: spool.status != .empty
+            case .depleted: spool.status == .empty
+            }
             let matchesMaterial = materialFilter == nil || spool.materialType == materialFilter
             let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             let matchesSearch = query.isEmpty || [
@@ -35,8 +47,16 @@ final class InventoryViewModel {
                 spool.materialType.rawValue,
                 spool.colorName
             ].contains { $0.localizedCaseInsensitiveContains(query) }
-            return matchesMaterial && matchesSearch
+            return matchesStatus && matchesMaterial && matchesSearch
         }
+    }
+
+    var availableFilteredSpools: [FilamentSpoolModel] {
+        filteredSpools.filter { $0.status != .empty }
+    }
+
+    var depletedFilteredSpools: [FilamentSpoolModel] {
+        filteredSpools.filter { $0.status == .empty }
     }
 
     func refresh() {
@@ -71,6 +91,11 @@ final class InventoryViewModel {
 
     func calibrate(spoolID: UUID, netWeightG: Decimal) throws {
         try inventory.calibrate(id: spoolID, netWeightG: netWeightG, operationID: UUID())
+        refresh()
+    }
+
+    func markDepleted(spoolID: UUID) throws {
+        try inventory.markDepleted(id: spoolID, operationID: UUID())
         refresh()
     }
 

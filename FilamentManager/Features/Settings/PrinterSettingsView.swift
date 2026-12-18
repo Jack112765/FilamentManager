@@ -5,8 +5,8 @@ struct PrinterSettingsView: View {
 
     var body: some View {
         Form {
-            Section("实验性只读诊断") {
-                Text("Creality 官方校准资料只说明可访问本地 Fluidd，并不代表 K2/CFS 对外开放任务或固件 API。这里仅用于兼容性诊断，不会导入任务或自动扣料。")
+            Section("局域网连接与 CFS 同步") {
+                Text("通过局域网只读查询 K2 打印机状态与 CFS 四槽信息，不用于任务导入、自动扣料或发送任何控制指令。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 TextField("IP 地址或主机名", text: $controller.host)
@@ -18,25 +18,66 @@ struct PrinterSettingsView: View {
                 )
                 SecureField("Moonraker API Key（可选）", text: $controller.apiKey)
                 HStack {
-                    Button("尝试只读连接") {
-                        Task { await controller.connect() }
+                    Button("自动搜索 K2") {
+                        Task { await controller.discoverAndConnect() }
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(controller.isBusy)
+
+                    Button("连接") {
+                        Task { await controller.connect() }
+                    }
+                    .disabled(controller.isBusy)
+
                     if controller.isConnected {
-                        Button("断开", action: controller.disconnect)
+                        Button("刷新 CFS") {
+                            Task { await controller.refreshCFS() }
+                        }
+                        .disabled(controller.isBusy)
+
+                        Button("断开", role: .destructive, action: controller.disconnect)
                     }
                 }
             }
 
             Section("状态") {
                 LabeledContent("连接", value: controller.statusText)
+                if let hostname = controller.printerHostname {
+                    LabeledContent("设备名称", value: hostname)
+                }
                 if let lastSeenAt = controller.lastSeenAt {
                     LabeledContent(
-                        "最后连接",
+                        "最后同步",
                         value: lastSeenAt.formatted(date: .abbreviated, time: .shortened)
                     )
                 }
-                LabeledContent("CFS 自动识别", value: controller.cfsStatusText)
+                LabeledContent("CFS 状态", value: controller.cfsStatusText)
+            }
+
+            if case .verified(let telemetry) = controller.cfsAvailability {
+                Section("CFS 槽位检测（A1–A4）") {
+                    ForEach(telemetry.slots) { slot in
+                        HStack(spacing: 10) {
+                            if let hex = slot.colorHex {
+                                Circle()
+                                    .fill(Color(hex: hex))
+                                    .frame(width: 16, height: 16)
+                                    .overlay(Circle().stroke(.secondary.opacity(0.3)))
+                            }
+                            Text(slot.name)
+                                .font(.headline)
+                            Spacer()
+                            if slot.isPresent {
+                                let colorLabel = slot.colorHex.map(K2CFSParser.inferColorName(for:)) ?? "未知颜色"
+                                Text("\(slot.material ?? "未知材质") · \(colorLabel)")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("空槽")
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
             }
 
             if !controller.availableObjects.isEmpty {
@@ -57,6 +98,6 @@ struct PrinterSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("实验性打印机状态")
+        .navigationTitle("K2 打印机与 CFS")
     }
 }

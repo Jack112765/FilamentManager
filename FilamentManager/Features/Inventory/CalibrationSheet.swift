@@ -15,7 +15,7 @@ struct CalibrationSheet: View {
     @State private var errorMessage: String?
     @State private var confirmSave = false
 
-    private var enteredWeight: Decimal? { Decimal(string: measuredText) }
+    private var enteredWeight: Decimal? { DecimalFormatting.parseInput(measuredText) }
     private var netWeight: Decimal? {
         guard let enteredWeight else { return nil }
         if mode == .net { return enteredWeight }
@@ -44,17 +44,19 @@ struct CalibrationSheet: View {
                 if mode == .total {
                     LabeledContent(
                         "空卷重量",
-                        value: spool.emptySpoolWeightG?.formatted(.number) ?? "未设置"
+                        value: spool.emptySpoolWeightG.map(DecimalFormatting.plainString) ?? "未设置"
                     )
                 }
 
                 if let netWeight {
+                    let delta = netWeight - spool.remainingWeightG
+                    let deltaPrefix = delta > 0 ? "+" : ""
                     Section("确认变化") {
-                        LabeledContent("原剩余", value: spool.remainingWeightG.formatted(.number) + " g")
-                        LabeledContent("新剩余", value: netWeight.formatted(.number) + " g")
+                        LabeledContent("原剩余", value: DecimalFormatting.plainString(spool.remainingWeightG) + " g")
+                        LabeledContent("新剩余", value: DecimalFormatting.plainString(netWeight) + " g")
                         LabeledContent(
                             "差额",
-                            value: (netWeight - spool.remainingWeightG).formatted(.number.sign(strategy: .always())) + " g"
+                            value: "\(deltaPrefix)\(DecimalFormatting.plainString(delta)) g"
                         )
                         if netWeight > spool.nominalNetWeightG {
                             Label("新重量高于标称净重，请确认称重值。", systemImage: "exclamationmark.triangle")
@@ -74,7 +76,13 @@ struct CalibrationSheet: View {
                         .accessibilityIdentifier("save-calibration")
                 }
             }
-            .alert("无法校准", isPresented: .constant(errorMessage != nil)) {
+            .alert(
+                "无法校准",
+                isPresented: Binding(
+                    get: { errorMessage != nil },
+                    set: { if !$0 { errorMessage = nil } }
+                )
+            ) {
                 Button("好") { errorMessage = nil }
             } message: {
                 Text(errorMessage ?? "")
@@ -87,10 +95,12 @@ struct CalibrationSheet: View {
                 Button("确认保存", action: saveConfirmed)
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("这会把当前剩余量校准为 \(netWeight?.formatted(.number) ?? "—") 克。")
+                Text("这会把当前剩余量校准为 \(netWeight.map(DecimalFormatting.plainString) ?? "—") 克。")
             }
         }
+#if os(macOS)
         .frame(minWidth: 360, minHeight: 360)
+#endif
     }
 
     private func commit() {

@@ -6,6 +6,16 @@ enum SpoolStatus: String, Codable, CaseIterable, Sendable {
     case inUse
     case empty
     case archived
+
+    var displayName: String {
+        switch self {
+        case .sealed: "未拆封"
+        case .open: "已拆封"
+        case .inUse: "使用中"
+        case .empty: "已耗尽"
+        case .archived: "已归档"
+        }
+    }
 }
 
 enum PrintJobStatus: String, Codable, CaseIterable, Sendable {

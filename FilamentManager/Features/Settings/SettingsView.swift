@@ -6,9 +6,7 @@ struct SettingsView: View {
     var body: some View {
         List {
             Section("连接") {
-                NavigationLink {
-                    SyncSettingsView(dependencies: dependencies)
-                } label: {
+                NavigationLink(value: SettingsDestination.sync) {
                     SettingsRow(
                         title: "局域网同步",
                         subtitle: dependencies.syncCoordinator.statusText,
@@ -16,31 +14,17 @@ struct SettingsView: View {
                     )
                 }
 
-#if os(macOS)
-                if let controller = dependencies.printerController {
-                    NavigationLink {
-                        PrinterSettingsView(controller: controller)
-                    } label: {
-                        SettingsRow(
-                            title: "实验性打印机状态",
-                            subtitle: "不用于任务导入或扣料",
-                            symbol: "printer"
-                        )
-                    }
+                NavigationLink(value: SettingsDestination.printer) {
+                    SettingsRow(
+                        title: "K2 打印机与 CFS 同步",
+                        subtitle: dependencies.printerController.statusText,
+                        symbol: "printer"
+                    )
                 }
-#else
-                SettingsRow(
-                    title: "打印任务来源",
-                    subtitle: "请在任务页导入截图",
-                    symbol: "photo.badge.plus"
-                )
-#endif
             }
 
             Section("库存") {
-                NavigationLink {
-                    TemplateListView(repository: dependencies.templateRepository)
-                } label: {
+                NavigationLink(value: SettingsDestination.templates) {
                     SettingsRow(
                         title: "常用模板",
                         subtitle: "品牌、材质和标准重量",
@@ -58,7 +42,26 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("设置")
+        .navigationDestination(for: SettingsDestination.self) { destination in
+            switch destination {
+            case .sync:
+                SyncSettingsView(dependencies: dependencies)
+            case .printer:
+                PrinterSettingsView(controller: dependencies.printerController)
+            case .templates:
+                TemplateListView(
+                    repository: dependencies.templateRepository,
+                    syncCoordinator: dependencies.syncCoordinator
+                )
+            }
+        }
     }
+}
+
+private enum SettingsDestination: Hashable {
+    case sync
+    case printer
+    case templates
 }
 
 private struct SettingsRow: View {

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Security
 
 @MainActor
 @Observable
@@ -56,7 +57,11 @@ final class PairingService {
     }
 
     private static func makeToken() -> String {
-        UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        var bytes = [UInt8](repeating: 0, count: 32)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess {
+            return bytes.map { String(format: "%02x", $0) }.joined()
+        }
+        return UUID().uuidString.replacingOccurrences(of: "-", with: "")
             + UUID().uuidString.replacingOccurrences(of: "-", with: "")
     }
 }

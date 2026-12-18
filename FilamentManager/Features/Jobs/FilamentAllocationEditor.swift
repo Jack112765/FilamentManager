@@ -87,6 +87,7 @@ struct FilamentAllocationEditor: View {
     let spools: [FilamentSpoolModel]
     let referenceTotalG: Decimal?
     var referenceTotalLabel: LocalizedStringKey = "截图识别总量"
+    var slotNamesBySpoolID: [UUID: String] = [:]
     @State private var isConfirmingDiscard = false
 
     var body: some View {
@@ -161,6 +162,7 @@ struct FilamentAllocationEditor: View {
 
     @ViewBuilder
     private func allocationRow(index: Int, row: FilamentAllocationDraft) -> some View {
+        let quickSpools = cfsQuickSpools(for: row.id)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(model.state.mode == .single ? "使用的耗材卷" : "颜色 \(index + 1)")
@@ -178,21 +180,93 @@ struct FilamentAllocationEditor: View {
                 }
             }
 
-            Picker("耗材卷", selection: $model.state.rows[index].spoolID) {
+            if !quickSpools.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(quickSpools, id: \.spool.id) { entry in
+                            let isSelected = row.spoolID == entry.spool.id
+                            Button {
+                                if let targetIndex = model.state.rows.firstIndex(where: { $0.id == row.id }) {
+                                    model.state.rows[targetIndex].spoolID = isSelected ? nil : entry.spool.id
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(Color(hex: entry.spool.colorHex))
+                                        .frame(width: 10, height: 10)
+                                        .overlay(Circle().stroke(.secondary.opacity(0.35)))
+                                    Text("\(entry.slotName) · \(entry.spool.colorName)")
+                                        .font(.caption.weight(.medium))
+                                    Text("\(decimalText(entry.spool.remainingWeightG))g")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    isSelected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.1),
+                                    in: Capsule()
+                                )
+                                .overlay {
+                                    Capsule()
+                                        .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+
+            Picker("耗材卷", selection: spoolSelectionBinding(for: row.id)) {
                 Text("请选择耗材卷").tag(nil as UUID?)
                 ForEach(availableSpools(for: row.id)) { spool in
                     Text(spoolLabel(spool)).tag(spool.id as UUID?)
                 }
             }
+            .pickerStyle(.menu)
             .accessibilityIdentifier("filament-allocation-spool-\(index)")
 
-            DecimalField("该卷用量（g）", text: $model.state.rows[index].weightText)
+            DecimalField("该卷用量（g）", text: weightTextBinding(for: row.id))
                 .accessibilityIdentifier("filament-allocation-weight-\(index)")
         }
         .padding(12)
         .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 12))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("filament-allocation-row-\(index)")
+    }
+
+    private func spoolSelectionBinding(for rowID: UUID) -> Binding<UUID?> {
+        Binding(
+            get: {
+                model.state.rows.first(where: { $0.id == rowID })?.spoolID
+            },
+            set: { newValue in
+                guard let index = model.state.rows.firstIndex(where: { $0.id == rowID }) else { return }
+                model.state.rows[index].spoolID = newValue
+            }
+        )
+    }
+
+    private func weightTextBinding(for rowID: UUID) -> Binding<String> {
+        Binding(
+            get: {
+                model.state.rows.first(where: { $0.id == rowID })?.weightText ?? ""
+            },
+            set: { newValue in
+                guard let index = model.state.rows.firstIndex(where: { $0.id == rowID }) else { return }
+                model.state.rows[index].weightText = newValue
+            }
+        )
+    }
+
+    private func cfsQuickSpools(for rowID: UUID) -> [(slotName: String, spool: FilamentSpoolModel)] {
+        availableSpools(for: rowID)
+            .compactMap { spool -> (slotName: String, spool: FilamentSpoolModel)? in
+                guard let slotName = slotNamesBySpoolID[spool.id] else { return nil }
+                return (slotName: slotName, spool: spool)
+            }
+            .sorted { $0.slotName < $1.slotName }
     }
 
     private func availableSpools(for rowID: UUID) -> [FilamentSpoolModel] {
@@ -203,10 +277,11 @@ struct FilamentAllocationEditor: View {
     }
 
     private func spoolLabel(_ spool: FilamentSpoolModel) -> String {
-        "\(spool.brand) · \(spool.materialType.rawValue) · \(spool.colorName) · 剩余 \(decimalText(spool.remainingWeightG)) g"
+        let prefix = slotNamesBySpoolID[spool.id].map { "[\($0)] " } ?? ""
+        return "\(prefix)\(spool.brand) · \(spool.materialType.rawValue) · \(spool.colorName) · 剩余 \(decimalText(spool.remainingWeightG)) g"
     }
 
     private func decimalText(_ value: Decimal) -> String {
-        NSDecimalNumber(decimal: value).stringValue
+        DecimalFormatting.plainString(value)
     }
 }

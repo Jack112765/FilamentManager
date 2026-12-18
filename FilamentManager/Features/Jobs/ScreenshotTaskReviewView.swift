@@ -7,18 +7,21 @@ struct ScreenshotTaskReviewView: View {
     @State private var errorMessage: String?
     let warningMessage: String?
     let spools: [FilamentSpoolModel]
+    let slotNamesBySpoolID: [UUID: String]
     let importTasks: ([ScreenshotTaskSubmission], ScreenshotTaskImportIntent) throws -> Void
 
     init(
         drafts: [ScreenshotTaskDraft],
         spools: [FilamentSpoolModel],
         warningMessage: String? = nil,
+        slotNamesBySpoolID: [UUID: String] = [:],
         importTasks: @escaping ([ScreenshotTaskSubmission], ScreenshotTaskImportIntent) throws -> Void
     ) {
         _submissions = State(initialValue: drafts.map { ScreenshotTaskSubmission(draft: $0) })
         _editorModels = State(initialValue: drafts.map { _ in FilamentAllocationEditorModel() })
         self.spools = spools
         self.warningMessage = warningMessage
+        self.slotNamesBySpoolID = slotNamesBySpoolID
         self.importTasks = importTasks
     }
 
@@ -74,17 +77,25 @@ struct ScreenshotTaskReviewView: View {
                         FilamentAllocationEditor(
                             model: editorModels[index],
                             spools: spools,
-                            referenceTotalG: submissions[index].draft.estimatedWeightG
+                            referenceTotalG: submissions[index].draft.estimatedWeightG,
+                            slotNamesBySpoolID: slotNamesBySpoolID
                         )
                     }
                 }
 
                 Section {
+                    if let exceededInventoryWarning {
+                        Label(exceededInventoryWarning, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+
                     Button {
                         commit(.savePending)
                     } label: {
                         Label("保存为待确认", systemImage: "tray.and.arrow.down")
                     }
+                    .buttonStyle(.borderless)
                     .disabled(!canSave)
                     .accessibilityIdentifier("save-screenshot-import")
 
@@ -93,6 +104,7 @@ struct ScreenshotTaskReviewView: View {
                     } label: {
                         Label("导入并确认扣减", systemImage: "checkmark.circle.fill")
                     }
+                    .buttonStyle(.borderless)
                     .disabled(!canConfirm)
                     .accessibilityIdentifier("confirm-screenshot-deduction")
 
@@ -101,7 +113,13 @@ struct ScreenshotTaskReviewView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .formStyle(.grouped)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("核对截图任务")
+#if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+#endif
+            .keyboardDismissToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -132,15 +150,26 @@ struct ScreenshotTaskReviewView: View {
         }
     }
 
-    private var canConfirm: Bool {
-        canSave && editorModels.allSatisfy { model in
-            let state = model.state
-            guard state.isReadyForConfirmation else { return false }
-            return state.completeAllocations.allSatisfy { allocation in
-                spools.first(where: { $0.id == allocation.spoolID })?.remainingWeightG ?? -1
-                    >= allocation.weightG
+    private var exceededInventoryWarning: String? {
+        var totalBySpoolID: [UUID: Decimal] = [:]
+        for model in editorModels {
+            for allocation in model.state.completeAllocations {
+                totalBySpoolID[allocation.spoolID, default: 0] += allocation.weightG
             }
         }
+        for (spoolID, totalWeight) in totalBySpoolID {
+            let remaining = spools.first(where: { $0.id == spoolID })?.remainingWeightG ?? -1
+            if totalWeight > remaining {
+                return "所选任务累计耗材用量超出库存剩余量，请调整后再确认扣减。"
+            }
+        }
+        return nil
+    }
+
+    private var canConfirm: Bool {
+        canSave
+            && editorModels.allSatisfy(\.state.isReadyForConfirmation)
+            && exceededInventoryWarning == nil
     }
 
     private func durationText(_ seconds: Double) -> String {

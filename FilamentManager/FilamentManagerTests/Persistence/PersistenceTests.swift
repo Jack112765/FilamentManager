@@ -241,6 +241,162 @@ struct PersistenceTests {
         #expect(secondSpool.remainingWeightG == 787)
         #expect(try jobs.usages(jobID: job.id).count == 2)
     }
+
+    @Test("待确认任务反复切换同一耗材分配不会触发操作编号冲突")
+    func togglingPendingAllocationsDoesNotCollideOperations() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let firstSpool = try inventory.createSpool(.sample, operationID: UUID())
+        var secondDraft = SpoolDraft.sample
+        secondDraft.colorName = "红色"
+        secondDraft.colorHex = "#FF0000"
+        let secondSpool = try inventory.createSpool(secondDraft, operationID: UUID())
+        let job = try jobs.upsertJob(.sample, operationID: UUID())
+
+        let firstAllocation = [FilamentAllocation(slotIndex: 0, spoolID: firstSpool.id, weightG: 10)]
+        let secondAllocation = [FilamentAllocation(slotIndex: 0, spoolID: secondSpool.id, weightG: 10)]
+
+        try jobs.savePendingAllocations(jobID: job.id, mode: .single, allocations: firstAllocation)
+        try jobs.savePendingAllocations(jobID: job.id, mode: .single, allocations: secondAllocation)
+        try jobs.savePendingAllocations(jobID: job.id, mode: .single, allocations: firstAllocation)
+
+        let usages = try jobs.usages(jobID: job.id)
+        #expect(usages.count == 1)
+        #expect(usages.first?.spoolID == firstSpool.id)
+        #expect(usages.first?.estimatedWeightG == 10)
+    }
+
+    @Test("归档已绑定 CFS 槽位的耗材会自动解除槽位绑定")
+    func archivingSpoolUnassignsOccupiedCFSSlot() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let cfsService = CFSSlotService(context: container.mainContext)
+        let spool = try inventory.createSpool(.sample, operationID: UUID())
+        try cfsService.assign(spoolID: spool.id, to: 1, operationID: UUID())
+        #expect(try cfsService.assignment(for: 1)?.spoolID == spool.id)
+
+        try inventory.archive(id: spool.id, operationID: UUID())
+
+        #expect(try cfsService.assignment(for: 1)?.spoolID == nil)
+    }
+
+    @Test("已确认扣减的任务可撤销回退库存并支持修改后二次确认")
+    func revertsConfirmedJobAndAllowsReconfirmation() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: container.mainContext)
+        let jobs = JobRepository(context: container.mainContext)
+        let spool = try inventory.createSpool(.sample, operationID: UUID())
+        let job = try jobs.upsertJob(.sample, operationID: UUID())
+
+        try jobs.confirmAllocations(
+            jobID: job.id,
+            mode: .single,
+            allocations: [FilamentAllocation(slotIndex: 0, spoolID: spool.id, weightG: 20)]
+        )
+        #expect(spool.remainingWeightG == 780)
+        #expect(job.importState == .confirmed)
+
+        try jobs.revertConfirmedJob(jobID: job.id)
+
+        #expect(spool.remainingWeightG == 800)
+        #expect(job.importState == .pendingConfirmation)
+        let revertedUsages = try jobs.usages(jobID: job.id)
+        #expect(revertedUsages.count == 1)
+        #expect(revertedUsages.first?.spoolID == spool.id)
+        #expect(revertedUsages.first?.estimatedWeightG == 20)
+        #expect(revertedUsages.first?.confirmedWeightG == nil)
+        #expect(revertedUsages.first?.deductionState == .pending)
+
+        try jobs.confirmAllocations(
+            jobID: job.id,
+            mode: .single,
+            allocations: [FilamentAllocation(slotIndex: 0, spoolID: spool.id, weightG: 35)]
+        )
+        #expect(spool.remainingWeightG == 765)
+        #expect(job.importState == .confirmed)
+        #expect(try jobs.usages(jobID: job.id).first?.confirmedWeightG == 35)
+    }
+
+    @Test("耗材扣光后撤销扣减会恢复在用状态并可通过增量同步传至中心端")
+    func revertsDepletedSpoolStatusAndSyncsIncrementally() throws {
+        let deviceID = UUID()
+        let clientContainer = try ModelContainerFactory.makeInMemory()
+        let hubContainer = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: clientContainer.mainContext, deviceID: deviceID)
+        let jobs = JobRepository(context: clientContainer.mainContext, deviceID: deviceID)
+
+        var draft = SpoolDraft.sample
+        draft.remainingWeightG = 50
+        let spool = try inventory.createSpool(draft, operationID: UUID())
+        let job = try jobs.upsertJob(.sample, operationID: UUID())
+
+        try jobs.confirmAllocations(
+            jobID: job.id,
+            mode: .single,
+            allocations: [FilamentAllocation(slotIndex: 0, spoolID: spool.id, weightG: 50)]
+        )
+        #expect(spool.remainingWeightG == 0)
+        #expect(spool.status == .empty)
+
+        try jobs.revertConfirmedJob(jobID: job.id)
+        #expect(spool.remainingWeightG == 50)
+        #expect(spool.status == .inUse)
+        #expect(job.importState == .pendingConfirmation)
+
+        let client = SyncEngine(role: .client, context: clientContainer.mainContext, deviceID: deviceID)
+        let hub = SyncEngine(role: .hub, context: hubContainer.mainContext, deviceID: UUID())
+        _ = try hub.receiveClientOperations(client.pendingOperations())
+
+        let hubSpoolResult = try InventoryRepository(context: hubContainer.mainContext).spool(id: spool.id)
+        let hubJobResult = try JobRepository(context: hubContainer.mainContext).recentJobs().first
+        let hubSpool = try #require(hubSpoolResult)
+        let hubJob = try #require(hubJobResult)
+        #expect(hubSpool.remainingWeightG == 50)
+        #expect(hubSpool.status == .inUse)
+        #expect(hubJob.importState == .pendingConfirmation)
+    }
+
+    @Test("用完注销耗材不删除数据库记录，标记为已耗尽并自动解绑 CFS 槽位")
+    func marksSpoolDepletedWithoutDeletingAndUnassignsCFSSlot() throws {
+        let deviceID = UUID()
+        let clientContainer = try ModelContainerFactory.makeInMemory()
+        let hubContainer = try ModelContainerFactory.makeInMemory()
+        let inventory = InventoryRepository(context: clientContainer.mainContext, deviceID: deviceID)
+        let cfsService = CFSSlotService(context: clientContainer.mainContext, deviceID: deviceID)
+        let jobs = JobRepository(context: clientContainer.mainContext, deviceID: deviceID)
+
+        let spool = try inventory.createSpool(.sample, operationID: UUID())
+        try cfsService.assign(spoolID: spool.id, to: 0, operationID: UUID())
+        let job = try jobs.upsertJob(.sample, operationID: UUID())
+        try jobs.confirmAllocations(
+            jobID: job.id,
+            mode: .single,
+            allocations: [FilamentAllocation(slotIndex: 0, spoolID: spool.id, weightG: 20)]
+        )
+
+        try inventory.markDepleted(id: spool.id, operationID: UUID())
+
+        #expect(spool.deletedAt == nil)
+        #expect(spool.status == .empty)
+        #expect(spool.status.displayName == "已耗尽")
+        #expect(spool.remainingWeightG == 0)
+        #expect(try inventory.activeSpools().contains(where: { $0.id == spool.id }))
+        #expect(try cfsService.assignment(for: 0)?.spoolID == nil)
+        #expect(try jobs.usages(jobID: job.id).first?.spoolID == spool.id)
+
+        let client = SyncEngine(role: .client, context: clientContainer.mainContext, deviceID: deviceID)
+        let hub = SyncEngine(role: .hub, context: hubContainer.mainContext, deviceID: UUID())
+        _ = try hub.receiveClientOperations(client.pendingOperations())
+
+        let hubSpoolResult = try InventoryRepository(context: hubContainer.mainContext).spool(id: spool.id)
+        let hubSpool = try #require(hubSpoolResult)
+        let hubSlot = try CFSSlotService(context: hubContainer.mainContext).assignment(for: 0)
+        #expect(hubSpool.status == .empty)
+        #expect(hubSpool.remainingWeightG == 0)
+        #expect(hubSpool.deletedAt == nil)
+        #expect(hubSlot?.spoolID == nil)
+    }
 }
 
 private extension SpoolDraft {

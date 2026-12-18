@@ -4,5 +4,6 @@ DerivedData/
 build/
 work/
 outputs/*.zip
+outputs/FilamentManager/
 *.xcuserstate
 xcuserdata/

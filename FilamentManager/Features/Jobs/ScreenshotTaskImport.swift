@@ -36,10 +36,7 @@ struct ScreenshotTaskDraft: Identifiable, Equatable, Sendable {
     }
 
     var estimatedWeightG: Decimal? {
-        let normalized = estimatedWeightText
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: ".")
-        guard let value = Decimal(string: normalized, locale: Locale(identifier: "en_US_POSIX")),
+        guard let value = DecimalFormatting.parseInput(estimatedWeightText),
               value >= 0
         else { return nil }
         return value
@@ -58,10 +55,7 @@ struct FilamentAllocationDraft: Identifiable, Equatable, Sendable {
     }
 
     var weightG: Decimal? {
-        let normalized = weightText
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: ".")
-        guard let value = Decimal(string: normalized, locale: Locale(identifier: "en_US_POSIX")),
+        guard let value = DecimalFormatting.parseInput(weightText),
               value > 0
         else { return nil }
         return value
@@ -265,19 +259,21 @@ enum ScreenshotTaskParser {
         )
     }
 
+    private static let groupedNumberPattern = #"(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)"#
+
     private static func duration(in lines: [String]) -> Double {
         let text = lines.joined(separator: " ").lowercased()
-        let hours = decimalMatch(
+        let hours = doubleMatch(
             in: text,
-            pattern: #"(\d+(?:[.,]\d+)?)\s*(?:小时|小時|hours?|hrs?|h)"#
+            pattern: "\(groupedNumberPattern)\\s*(?:小时|小時|hours?|hrs?|h)"
         ) ?? 0
-        let minutes = decimalMatch(
+        let minutes = doubleMatch(
             in: text,
-            pattern: #"(\d+(?:[.,]\d+)?)\s*(?:分钟|分鐘|minutes?|mins?|min|m)(?:\b|$)"#
+            pattern: "\(groupedNumberPattern)\\s*(?:分钟|分鐘|minutes?|mins?|min|m)(?:\\b|$)"
         ) ?? 0
-        let seconds = decimalMatch(
+        let seconds = doubleMatch(
             in: text,
-            pattern: #"(\d+(?:[.,]\d+)?)\s*(?:秒钟|秒鐘|秒|seconds?|secs?|sec|s)(?:\b|$)"#
+            pattern: "\(groupedNumberPattern)\\s*(?:秒钟|秒鐘|秒|seconds?|secs?|sec|s)(?:\\b|$)"
         ) ?? 0
         let total = hours * 3_600 + minutes * 60 + seconds
         if total > 0 { return total }
@@ -301,23 +297,27 @@ enum ScreenshotTaskParser {
         for line in preferred + lines {
             if let kilograms = decimalMatch(
                 in: line,
-                pattern: #"(\d+(?:[.,]\d+)?)\s*(?:kg|千克|公斤)"#
+                pattern: "\(groupedNumberPattern)\\s*(?:kg|千克|公斤)"
             ) {
-                return NSDecimalNumber(value: kilograms * 1_000).stringValue
+                return DecimalFormatting.plainString(kilograms * 1_000)
             }
             if let grams = decimalMatch(
                 in: line,
-                pattern: #"(\d+(?:[.,]\d+)?)\s*(?:g|克)(?:\b|$)"#
+                pattern: "\(groupedNumberPattern)\\s*(?:g|克)(?:\\b|$)"
             ) {
-                return NSDecimalNumber(value: grams).stringValue
+                return DecimalFormatting.plainString(grams)
             }
         }
         return nil
     }
 
-    private static func decimalMatch(in text: String, pattern: String) -> Double? {
+    private static func decimalMatch(in text: String, pattern: String) -> Decimal? {
         guard let match = firstMatch(in: text, pattern: pattern) else { return nil }
-        return Double(match.replacingOccurrences(of: ",", with: "."))
+        return DecimalFormatting.parseInput(match)
+    }
+
+    private static func doubleMatch(in text: String, pattern: String) -> Double? {
+        decimalMatch(in: text, pattern: pattern).map { NSDecimalNumber(decimal: $0).doubleValue }
     }
 
     private static func firstMatch(in text: String, pattern: String) -> String? {
@@ -402,29 +402,49 @@ final class ScreenshotTaskImportService {
         _ submissions: [ScreenshotTaskSubmission],
         intent: ScreenshotTaskImportIntent
     ) throws {
+        var prepared: [(submission: ScreenshotTaskSubmission, allocations: [FilamentAllocation])] = []
+        prepared.reserveCapacity(submissions.count)
+
         for submission in submissions {
             let filename = submission.draft.filename.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !filename.isEmpty else { throw ScreenshotImportError.missingFilename }
-            let job = try upsertJob(for: submission.draft, colorMode: submission.colorMode)
             let allocations = submission.allocations.enumerated().compactMap { index, draft in
                 draft.allocation(slotIndex: index)
             }
+            if intent == .confirmDeduction {
+                guard allocations.count == submission.allocations.count else {
+                    throw ScreenshotImportError.incompleteAllocation
+                }
+            }
+            prepared.append((submission, allocations))
+        }
 
+        if intent == .confirmDeduction {
+            try jobs.validateBatchAllocations(
+                prepared.map { item in
+                    (
+                        externalKey: "screenshot:\(item.submission.draft.sourceFingerprint)",
+                        mode: item.submission.colorMode,
+                        allocations: item.allocations
+                    )
+                }
+            )
+        }
+
+        for item in prepared {
+            let job = try upsertJob(for: item.submission.draft, colorMode: item.submission.colorMode)
             switch intent {
             case .savePending:
                 try jobs.savePendingAllocations(
                     jobID: job.id,
-                    mode: submission.colorMode,
-                    allocations: allocations
+                    mode: item.submission.colorMode,
+                    allocations: item.allocations
                 )
             case .confirmDeduction:
-                guard allocations.count == submission.allocations.count else {
-                    throw ScreenshotImportError.incompleteAllocation
-                }
                 try jobs.confirmAllocations(
                     jobID: job.id,
-                    mode: submission.colorMode,
-                    allocations: allocations
+                    mode: item.submission.colorMode,
+                    allocations: item.allocations
                 )
             }
         }

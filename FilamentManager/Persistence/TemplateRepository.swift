@@ -12,9 +12,19 @@ final class TemplateRepository {
     }
 
     func activeTemplates() throws -> [FilamentTemplateModel] {
-        try context.fetch(FetchDescriptor<FilamentTemplateModel>())
-            .filter { $0.deletedAt == nil }
+        let descriptor = FetchDescriptor<FilamentTemplateModel>(
+            predicate: #Predicate { $0.deletedAt == nil }
+        )
+        return try context.fetch(descriptor)
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private func template(id: UUID) throws -> FilamentTemplateModel? {
+        var descriptor = FetchDescriptor<FilamentTemplateModel>(
+            predicate: #Predicate { $0.id == id && $0.deletedAt == nil }
+        )
+        descriptor.fetchLimit = 1
+        return try context.fetch(descriptor).first
     }
 
     @discardableResult
@@ -22,6 +32,16 @@ final class TemplateRepository {
         _ draft: TemplateDraft,
         operationID: UUID = UUID()
     ) throws -> FilamentTemplateModel {
+        if let existingOperation = try operations.operation(id: operationID) {
+            let entityID = existingOperation.entityID
+            var descriptor = FetchDescriptor<FilamentTemplateModel>(
+                predicate: #Predicate { $0.id == entityID }
+            )
+            descriptor.fetchLimit = 1
+            if let existing = try context.fetch(descriptor).first {
+                return existing
+            }
+        }
         let model = try FilamentTemplateModel(draft: draft)
         context.insert(model)
         record(kind: .create, entityID: model.id, version: 0, operationID: operationID)
@@ -35,7 +55,7 @@ final class TemplateRepository {
         operationID: UUID = UUID()
     ) throws {
         guard try operations.operation(id: operationID) == nil else { return }
-        guard let model = try activeTemplates().first(where: { $0.id == id }) else { return }
+        guard let model = try template(id: id) else { return }
         let baseVersion = model.version
         model.name = draft.name
         model.brand = draft.brand
@@ -55,7 +75,7 @@ final class TemplateRepository {
 
     func delete(id: UUID, operationID: UUID = UUID()) throws {
         guard try operations.operation(id: operationID) == nil else { return }
-        guard let model = try activeTemplates().first(where: { $0.id == id }) else { return }
+        guard let model = try template(id: id) else { return }
         let baseVersion = model.version
         model.deletedAt = .now
         model.updatedAt = .now

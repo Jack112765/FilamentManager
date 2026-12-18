@@ -19,6 +19,14 @@ struct SyncSettingsView: View {
                         value: date.formatted(date: .abbreviated, time: .shortened)
                     )
                 }
+#if !os(macOS)
+                if dependencies.syncCoordinator.role == .client,
+                   !dependencies.syncCoordinator.authorizedPeers.isEmpty {
+                    Button("立即同步") {
+                        dependencies.syncCoordinator.synchronizeAll()
+                    }
+                }
+#endif
             }
 
 #if os(macOS)
@@ -47,10 +55,20 @@ struct SyncSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(dependencies.hubBrowser.hubs) { hub in
-                    Button {
-                        selectedHub = hub
-                    } label: {
-                        Label(hub.peerID.displayName, systemImage: "desktopcomputer")
+                    HStack {
+                        Button {
+                            selectedHub = hub
+                        } label: {
+                            Label(hub.peerID.displayName, systemImage: "desktopcomputer")
+                        }
+                        Spacer()
+                        if dependencies.pairingService.savedHubToken(hubName: hub.peerID.displayName) != nil {
+                            Button("忘记此 Mac", role: .destructive) {
+                                dependencies.syncCoordinator.forgetHub(hub.peerID.displayName)
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                        }
                     }
                 }
             }

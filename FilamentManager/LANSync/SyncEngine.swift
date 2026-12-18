@@ -36,18 +36,16 @@ final class SyncEngine {
 
     func makeSnapshot() throws -> SyncSnapshot {
         try sequenceLocalHubOperations()
-        let latest = try context.fetch(FetchDescriptor<InventoryOperationModel>())
-            .compactMap(\.hubSequence)
-            .max() ?? 0
+        let latest = max(0, (try operations.nextHubSequence()) - 1)
         return SyncSnapshot(
             spools: try context.fetch(FetchDescriptor<FilamentSpoolModel>()).map(SpoolDTO.init),
             templates: try context.fetch(FetchDescriptor<FilamentTemplateModel>()).map(TemplateDTO.init),
-            slots: try context.fetch(FetchDescriptor<CFSSlotAssignmentModel>())
-                .filter { $0.deletedAt == nil }
-                .map(SlotDTO.init),
-            jobs: try context.fetch(FetchDescriptor<PrintJobModel>())
-                .filter { $0.deletedAt == nil }
-                .map(JobDTO.init),
+            slots: try context.fetch(
+                FetchDescriptor<CFSSlotAssignmentModel>(predicate: #Predicate { $0.deletedAt == nil })
+            ).map(SlotDTO.init),
+            jobs: try context.fetch(
+                FetchDescriptor<PrintJobModel>(predicate: #Predicate { $0.deletedAt == nil })
+            ).map(JobDTO.init),
             usages: try context.fetch(FetchDescriptor<JobFilamentUsageModel>())
                 .map(JobUsageDTO.init),
             latestHubSequence: latest
@@ -56,24 +54,28 @@ final class SyncEngine {
 
     func applySnapshot(_ snapshot: SyncSnapshot) throws {
         guard role == .client else { throw SyncEngineError.wrongRole }
-        for spool in snapshot.spools { try apply(.upsertSpool(spool)) }
-        for template in snapshot.templates { try apply(.upsertTemplate(template)) }
-        for slot in snapshot.slots { try apply(.upsertSlot(slot)) }
-        for job in snapshot.jobs { try apply(.upsertJob(job)) }
-        for usage in snapshot.usages { try apply(.upsertJobUsage(usage)) }
+        var cache = try EntityLookupCache(context: context)
+        for spool in snapshot.spools { try applySpool(spool, cache: &cache) }
+        for template in snapshot.templates { try applyTemplate(template, cache: &cache) }
+        for slot in snapshot.slots { try applySlot(slot, cache: &cache) }
+        for job in snapshot.jobs { try applyJob(job, cache: &cache) }
+        for usage in snapshot.usages { try applyJobUsage(usage, cache: &cache) }
         try context.save()
         lastHubSequence = snapshot.latestHubSequence
     }
 
     func pendingOperations() throws -> [OperationDTO] {
-        try operations.pendingOperations().map { operation in
+        let pending = try operations.pendingOperations()
+        guard !pending.isEmpty else { return [] }
+        let cache = try EntityLookupCache(context: context)
+        return pending.map { operation in
             OperationDTO(
                 operationID: operation.operationID,
                 deviceID: operation.deviceID,
                 kind: operation.kindRaw,
                 entityID: operation.entityID,
                 baseVersion: operation.baseVersion,
-                mutation: try mutation(for: operation.entityID),
+                mutation: cache.mutation(for: operation.entityID),
                 clientCreatedAt: operation.clientCreatedAt,
                 hubSequence: operation.hubSequence
             )
@@ -109,9 +111,7 @@ final class SyncEngine {
             try context.save()
             acknowledged.append(operation.operationID)
         }
-        let latest = try context.fetch(FetchDescriptor<InventoryOperationModel>())
-            .compactMap(\.hubSequence)
-            .max() ?? 0
+        let latest = max(0, (try operations.nextHubSequence()) - 1)
         return SyncApplyResult(
             acknowledgedIDs: acknowledged,
             latestHubSequence: latest
@@ -121,14 +121,17 @@ final class SyncEngine {
     func changes(after sequence: Int64) throws -> [OperationDTO] {
         guard role == .hub else { throw SyncEngineError.wrongRole }
         try sequenceLocalHubOperations()
-        return try operations.changes(after: sequence).map { operation in
+        let delta = try operations.changes(after: sequence)
+        guard !delta.isEmpty else { return [] }
+        let cache = try EntityLookupCache(context: context)
+        return delta.map { operation in
             OperationDTO(
                 operationID: operation.operationID,
                 deviceID: operation.deviceID,
                 kind: operation.kindRaw,
                 entityID: operation.entityID,
                 baseVersion: operation.baseVersion,
-                mutation: try mutation(for: operation.entityID),
+                mutation: cache.mutation(for: operation.entityID),
                 clientCreatedAt: operation.clientCreatedAt,
                 hubSequence: operation.hubSequence
             )
@@ -176,44 +179,26 @@ final class SyncEngine {
         try operations.acknowledge(ids: Set(acknowledgment.operationIDs))
     }
 
+    func resetCheckpoint() {
+        lastHubSequence = 0
+    }
+
     private func sequenceLocalHubOperations() throws {
         guard role == .hub else { return }
-        let all = try context.fetch(FetchDescriptor<InventoryOperationModel>())
-        var sequence = all.compactMap(\.hubSequence).max() ?? 0
-        let unsequenced = all
-            .filter { $0.hubSequence == nil }
-            .sorted { $0.clientCreatedAt < $1.clientCreatedAt }
+        let unsequenced = try context.fetch(
+            FetchDescriptor<InventoryOperationModel>(
+                predicate: #Predicate { $0.hubSequence == nil },
+                sortBy: [SortDescriptor(\.clientCreatedAt, order: .forward)]
+            )
+        )
         guard !unsequenced.isEmpty else { return }
+        var sequence = (try operations.nextHubSequence()) - 1
         for operation in unsequenced {
             sequence += 1
             operation.hubSequence = sequence
             operation.acknowledgedAt = operation.acknowledgedAt ?? .now
         }
         try context.save()
-    }
-
-    private func mutation(for entityID: UUID) throws -> SyncMutation? {
-        if let model = try context.fetch(FetchDescriptor<FilamentSpoolModel>())
-            .first(where: { $0.id == entityID }) {
-            return .upsertSpool(SpoolDTO(model))
-        }
-        if let model = try context.fetch(FetchDescriptor<FilamentTemplateModel>())
-            .first(where: { $0.id == entityID }) {
-            return .upsertTemplate(TemplateDTO(model))
-        }
-        if let model = try context.fetch(FetchDescriptor<CFSSlotAssignmentModel>())
-            .first(where: { $0.id == entityID }) {
-            return .upsertSlot(SlotDTO(model))
-        }
-        if let model = try context.fetch(FetchDescriptor<PrintJobModel>())
-            .first(where: { $0.id == entityID }) {
-            return .upsertJob(JobDTO(model))
-        }
-        if let model = try context.fetch(FetchDescriptor<JobFilamentUsageModel>())
-            .first(where: { $0.id == entityID }) {
-            return .upsertJobUsage(JobUsageDTO(model))
-        }
-        return nil
     }
 
     private func apply(_ mutation: SyncMutation) throws {
@@ -227,10 +212,26 @@ final class SyncEngine {
     }
 
     private func applySpool(_ dto: SpoolDTO) throws {
-        let models = try context.fetch(FetchDescriptor<FilamentSpoolModel>())
+        let targetID = dto.id
+        var descriptor = FetchDescriptor<FilamentSpoolModel>(
+            predicate: #Predicate { $0.id == targetID }
+        )
+        descriptor.fetchLimit = 1
+        let existing = try context.fetch(descriptor).first
+        try applySpool(dto, existing: existing)
+    }
+
+    private func applySpool(_ dto: SpoolDTO, cache: inout EntityLookupCache) throws {
+        if let saved = try applySpool(dto, existing: cache.spools[dto.id]) {
+            cache.spools[dto.id] = saved
+        }
+    }
+
+    @discardableResult
+    private func applySpool(_ dto: SpoolDTO, existing: FilamentSpoolModel?) throws -> FilamentSpoolModel? {
         let model: FilamentSpoolModel
-        if let existing = models.first(where: { $0.id == dto.id }) {
-            guard existing.version <= dto.version else { return }
+        if let existing {
+            guard existing.version <= dto.version else { return nil }
             model = existing
         } else {
             model = try FilamentSpoolModel(
@@ -271,13 +272,30 @@ final class SyncEngine {
         model.updatedAt = dto.updatedAt
         model.version = dto.version
         model.deletedAt = dto.deletedAt
+        return model
     }
 
     private func applyTemplate(_ dto: TemplateDTO) throws {
-        let models = try context.fetch(FetchDescriptor<FilamentTemplateModel>())
+        let targetID = dto.id
+        var descriptor = FetchDescriptor<FilamentTemplateModel>(
+            predicate: #Predicate { $0.id == targetID }
+        )
+        descriptor.fetchLimit = 1
+        let existing = try context.fetch(descriptor).first
+        try applyTemplate(dto, existing: existing)
+    }
+
+    private func applyTemplate(_ dto: TemplateDTO, cache: inout EntityLookupCache) throws {
+        if let saved = try applyTemplate(dto, existing: cache.templates[dto.id]) {
+            cache.templates[dto.id] = saved
+        }
+    }
+
+    @discardableResult
+    private func applyTemplate(_ dto: TemplateDTO, existing: FilamentTemplateModel?) throws -> FilamentTemplateModel? {
         let model: FilamentTemplateModel
-        if let existing = models.first(where: { $0.id == dto.id }) {
-            guard existing.version <= dto.version else { return }
+        if let existing {
+            guard existing.version <= dto.version else { return nil }
             model = existing
         } else {
             model = try FilamentTemplateModel(
@@ -308,14 +326,31 @@ final class SyncEngine {
         model.updatedAt = dto.updatedAt
         model.version = dto.version
         model.deletedAt = dto.deletedAt
+        return model
     }
 
     private func applySlot(_ dto: SlotDTO) throws {
-        let models = try context.fetch(FetchDescriptor<CFSSlotAssignmentModel>())
-        let model = models.first(where: { $0.id == dto.id })
+        let targetID = dto.id
+        var descriptor = FetchDescriptor<CFSSlotAssignmentModel>(
+            predicate: #Predicate { $0.id == targetID }
+        )
+        descriptor.fetchLimit = 1
+        let existing = try context.fetch(descriptor).first
+        applySlot(dto, existing: existing)
+    }
+
+    private func applySlot(_ dto: SlotDTO, cache: inout EntityLookupCache) throws {
+        if let saved = applySlot(dto, existing: cache.slots[dto.id]) {
+            cache.slots[dto.id] = saved
+        }
+    }
+
+    @discardableResult
+    private func applySlot(_ dto: SlotDTO, existing: CFSSlotAssignmentModel?) -> CFSSlotAssignmentModel? {
+        let model = existing
             ?? CFSSlotAssignmentModel(id: dto.id, slotIndex: dto.slotIndex, spoolID: dto.spoolID)
         if model.modelContext == nil { context.insert(model) }
-        guard model.version <= dto.version else { return }
+        guard model.version <= dto.version else { return nil }
         model.slotIndex = dto.slotIndex
         model.spoolID = dto.spoolID
         model.sourceRaw = dto.source
@@ -324,13 +359,33 @@ final class SyncEngine {
         model.assignedAt = dto.assignedAt
         model.updatedAt = dto.updatedAt
         model.version = dto.version
+        return model
     }
 
     private func applyJob(_ dto: JobDTO) throws {
-        let models = try context.fetch(FetchDescriptor<PrintJobModel>())
+        let targetID = dto.id
+        let externalKey = dto.externalJobKey
+        var descriptor = FetchDescriptor<PrintJobModel>(
+            predicate: #Predicate { $0.id == targetID || $0.externalJobKey == externalKey }
+        )
+        descriptor.fetchLimit = 1
+        let existing = try context.fetch(descriptor).first
+        try applyJob(dto, existing: existing)
+    }
+
+    private func applyJob(_ dto: JobDTO, cache: inout EntityLookupCache) throws {
+        let existing = cache.jobs[dto.id] ?? cache.jobsByExternalKey[dto.externalJobKey]
+        if let saved = try applyJob(dto, existing: existing) {
+            cache.jobs[saved.id] = saved
+            cache.jobsByExternalKey[saved.externalJobKey] = saved
+        }
+    }
+
+    @discardableResult
+    private func applyJob(_ dto: JobDTO, existing: PrintJobModel?) throws -> PrintJobModel? {
         let model: PrintJobModel
-        if let existing = models.first(where: { $0.id == dto.id || $0.externalJobKey == dto.externalJobKey }) {
-            guard existing.version <= dto.version else { return }
+        if let existing {
+            guard existing.version <= dto.version else { return nil }
             model = existing
         } else {
             model = try PrintJobModel(
@@ -361,13 +416,30 @@ final class SyncEngine {
         model.colorModeRaw = dto.colorMode
         model.updatedAt = dto.updatedAt
         model.version = dto.version
+        return model
     }
 
     private func applyJobUsage(_ dto: JobUsageDTO) throws {
-        let models = try context.fetch(FetchDescriptor<JobFilamentUsageModel>())
+        let targetID = dto.id
+        var descriptor = FetchDescriptor<JobFilamentUsageModel>(
+            predicate: #Predicate { $0.id == targetID }
+        )
+        descriptor.fetchLimit = 1
+        let existing = try context.fetch(descriptor).first
+        try applyJobUsage(dto, existing: existing)
+    }
+
+    private func applyJobUsage(_ dto: JobUsageDTO, cache: inout EntityLookupCache) throws {
+        if let saved = try applyJobUsage(dto, existing: cache.usages[dto.id]) {
+            cache.usages[dto.id] = saved
+        }
+    }
+
+    @discardableResult
+    private func applyJobUsage(_ dto: JobUsageDTO, existing: JobFilamentUsageModel?) throws -> JobFilamentUsageModel? {
         let model: JobFilamentUsageModel
-        if let existing = models.first(where: { $0.id == dto.id }) {
-            guard existing.version <= dto.version else { return }
+        if let existing {
+            guard existing.version <= dto.version else { return nil }
             model = existing
         } else {
             model = try JobFilamentUsageModel(
@@ -391,6 +463,45 @@ final class SyncEngine {
         model.updatedAt = dto.updatedAt
         model.version = dto.version
         model.deletedAt = dto.deletedAt
+        return model
+    }
+}
+
+/// 批量同步阶段的一次性实体索引缓存，避免为每条操作重复全表扫描。
+@MainActor
+private struct EntityLookupCache {
+    var spools: [UUID: FilamentSpoolModel]
+    var templates: [UUID: FilamentTemplateModel]
+    var slots: [UUID: CFSSlotAssignmentModel]
+    var jobs: [UUID: PrintJobModel]
+    var jobsByExternalKey: [String: PrintJobModel]
+    var usages: [UUID: JobFilamentUsageModel]
+
+    init(context: ModelContext) throws {
+        let spoolList = try context.fetch(FetchDescriptor<FilamentSpoolModel>())
+        let templateList = try context.fetch(FetchDescriptor<FilamentTemplateModel>())
+        let slotList = try context.fetch(FetchDescriptor<CFSSlotAssignmentModel>())
+        let jobList = try context.fetch(FetchDescriptor<PrintJobModel>())
+        let usageList = try context.fetch(FetchDescriptor<JobFilamentUsageModel>())
+
+        spools = Dictionary(spoolList.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        templates = Dictionary(templateList.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        slots = Dictionary(slotList.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        jobs = Dictionary(jobList.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        jobsByExternalKey = Dictionary(
+            jobList.map { ($0.externalJobKey, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        usages = Dictionary(usageList.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func mutation(for entityID: UUID) -> SyncMutation? {
+        if let model = spools[entityID] { return .upsertSpool(SpoolDTO(model)) }
+        if let model = templates[entityID] { return .upsertTemplate(TemplateDTO(model)) }
+        if let model = slots[entityID] { return .upsertSlot(SlotDTO(model)) }
+        if let model = jobs[entityID] { return .upsertJob(JobDTO(model)) }
+        if let model = usages[entityID] { return .upsertJobUsage(JobUsageDTO(model)) }
+        return nil
     }
 }
 

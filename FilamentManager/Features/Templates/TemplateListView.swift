@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TemplateListView: View {
     let repository: TemplateRepository
+    var syncCoordinator: LANSyncCoordinator? = nil
     @State private var templates: [FilamentTemplateModel] = []
     @State private var showingEditor = false
     @State private var editingTemplate: FilamentTemplateModel?
@@ -54,12 +55,19 @@ struct TemplateListView: View {
                 reload()
             }
         }
-        .alert("发生错误", isPresented: .constant(errorMessage != nil)) {
+        .alert(
+            "发生错误",
+            isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )
+        ) {
             Button("好") { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
         }
         .onAppear(perform: reload)
+        .onChange(of: syncCoordinator?.lastSyncAt) { _, _ in reload() }
     }
 
     private func reload() {

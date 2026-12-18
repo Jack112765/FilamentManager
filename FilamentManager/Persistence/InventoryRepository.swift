@@ -19,9 +19,12 @@ final class InventoryRepository {
     }
 
     func activeSpools() throws -> [FilamentSpoolModel] {
-        try context.fetch(FetchDescriptor<FilamentSpoolModel>())
-            .filter { $0.deletedAt == nil && $0.status != .archived }
-            .sorted { $0.updatedAt > $1.updatedAt }
+        let archivedRaw = SpoolStatus.archived.rawValue
+        let descriptor = FetchDescriptor<FilamentSpoolModel>(
+            predicate: #Predicate { $0.deletedAt == nil && $0.statusRaw != archivedRaw },
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
+        )
+        return try context.fetch(descriptor)
     }
 
     func allSpools() throws -> [FilamentSpoolModel] {
@@ -29,7 +32,11 @@ final class InventoryRepository {
     }
 
     func spool(id: UUID) throws -> FilamentSpoolModel? {
-        try context.fetch(FetchDescriptor<FilamentSpoolModel>()).first { $0.id == id }
+        var descriptor = FetchDescriptor<FilamentSpoolModel>(
+            predicate: #Predicate { $0.id == id }
+        )
+        descriptor.fetchLimit = 1
+        return try context.fetch(descriptor).first
     }
 
     @discardableResult
@@ -128,16 +135,75 @@ final class InventoryRepository {
         try context.save()
     }
 
+    /// 将耗材注销为“已耗尽”，保留数据库记录与历史关联，同时自动解绑占用的 CFS 槽位。
+    func markDepleted(id: UUID, operationID: UUID) throws {
+        guard try operations.operation(id: operationID) == nil else { return }
+        guard let spool = try spool(id: id), spool.deletedAt == nil else {
+            throw InventoryRepositoryError.spoolNotFound
+        }
+        let now = Date.now
+        let baseVersion = spool.version
+        spool.remainingWeightMG = 0
+        spool.status = .empty
+        spool.deletedAt = nil
+        spool.version += 1
+        spool.updatedAt = now
+        record(kind: .edit, entityID: id, version: baseVersion, operationID: operationID)
+        try unassignOccupiedCFSSlots(
+            for: id,
+            namespace: "deplete-unassign-slot",
+            operationID: operationID,
+            now: now
+        )
+        try context.save()
+    }
+
     func archive(id: UUID, operationID: UUID) throws {
         guard try operations.operation(id: operationID) == nil else { return }
         guard let spool = try spool(id: id) else { throw InventoryRepositoryError.spoolNotFound }
+        let now = Date.now
         let baseVersion = spool.version
         spool.status = .archived
-        spool.deletedAt = .now
+        spool.deletedAt = now
         spool.version += 1
-        spool.updatedAt = .now
+        spool.updatedAt = now
         record(kind: .archive, entityID: id, version: baseVersion, operationID: operationID)
+
+        // 归档耗材时自动解绑其占用的 CFS 槽位，避免界面与同步数据残留脏引用。
+        try unassignOccupiedCFSSlots(
+            for: id,
+            namespace: "archive-unassign-slot",
+            operationID: operationID,
+            now: now
+        )
+
         try context.save()
+    }
+
+    private func unassignOccupiedCFSSlots(
+        for spoolID: UUID,
+        namespace: String,
+        operationID: UUID,
+        now: Date
+    ) throws {
+        let slotDescriptor = FetchDescriptor<CFSSlotAssignmentModel>(
+            predicate: #Predicate { $0.deletedAt == nil && $0.spoolID == spoolID }
+        )
+        for assignment in try context.fetch(slotDescriptor) {
+            let slotBaseVersion = assignment.version
+            assignment.spoolID = nil
+            assignment.updatedAt = now
+            assignment.version += 1
+            record(
+                kind: .slotAssignment,
+                entityID: assignment.id,
+                version: slotBaseVersion,
+                operationID: StableUUID.make(
+                    namespace: namespace,
+                    value: "\(operationID.uuidString.lowercased()):\(assignment.id.uuidString.lowercased())"
+                )
+            )
+        }
     }
 
     private func record(

@@ -1,3 +1,6 @@
+#if os(macOS)
+import AppKit
+#endif
 import SwiftData
 import SwiftUI
 
@@ -79,19 +82,55 @@ struct FilamentManagerApp: App {
 
 #if os(macOS)
         MenuBarExtra("耗材管家", systemImage: "shippingbox") {
-            Label(
-                dependencies.syncCoordinator.statusText,
-                systemImage: dependencies.peerSession.connectedPeers.isEmpty
-                    ? "network.slash"
-                    : "network"
-            )
-            if let printer = dependencies.printerController {
-                Label(
-                    printer.statusText,
-                    systemImage: printer.isConnected ? "printer.fill" : "printer"
-                )
-            }
+            MacMenuBarContent(dependencies: dependencies)
         }
 #endif
     }
 }
+
+#if os(macOS)
+private struct MacMenuBarContent: View {
+    @Environment(\.openWindow) private var openWindow
+    let dependencies: AppDependencies
+
+    var body: some View {
+        Label(
+            dependencies.syncCoordinator.statusText,
+            systemImage: dependencies.peerSession.connectedPeers.isEmpty
+                ? "network.slash"
+                : "network"
+        )
+        if let printer = Optional(dependencies.printerController) {
+            Label(
+                printer.statusText,
+                systemImage: printer.isConnected ? "printer.fill" : "printer"
+            )
+        }
+        Divider()
+        Button("一键同步 CFS") {
+            Task { @MainActor in
+                let vm = CFSViewModel(
+                    service: dependencies.cfsSlotService,
+                    inventory: dependencies.inventoryRepository,
+                    printerController: dependencies.printerController
+                )
+                if await vm.performOneClickSync() {
+                    dependencies.notifyLocalDataChanged()
+                }
+            }
+        }
+        .disabled(dependencies.printerController.isBusy)
+        Button("打开主窗口") {
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        Button("刷新配对码") {
+            dependencies.pairingService.refreshCode()
+        }
+        Divider()
+        Button("退出耗材管家") {
+            NSApplication.shared.terminate(nil)
+        }
+    }
+}
+#endif

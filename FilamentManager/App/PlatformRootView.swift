@@ -6,7 +6,7 @@ enum AppSection: String, CaseIterable, Identifiable {
     case jobs
     case settings
 
-    var id: String { rawValue }
+    var id: Self { self }
 
     var title: LocalizedStringKey {
         switch self {
@@ -30,16 +30,26 @@ enum AppSection: String, CaseIterable, Identifiable {
 struct PlatformRootView: View {
     let dependencies: AppDependencies
     @State private var selection: AppSection? = .inventory
+    @State private var detailPath = NavigationPath()
 
     var body: some View {
         NavigationSplitView {
-            List(AppSection.allCases, selection: $selection) { section in
-                Label(section.title, systemImage: section.symbol)
-                    .tag(section)
+            List(selection: $selection) {
+                ForEach(AppSection.allCases) { section in
+                    Label(section.title, systemImage: section.symbol)
+                        .tag(section)
+                }
             }
             .navigationTitle("耗材管家")
         } detail: {
-            destination(selection ?? .inventory)
+            let activeSection = selection ?? .inventory
+            NavigationStack(path: $detailPath) {
+                destination(activeSection)
+            }
+            .id(activeSection)
+        }
+        .onChange(of: selection) { _, _ in
+            detailPath = NavigationPath()
         }
     }
 

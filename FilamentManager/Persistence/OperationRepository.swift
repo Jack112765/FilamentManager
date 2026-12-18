@@ -12,32 +12,46 @@ final class OperationRepository {
     }
 
     func operation(id: UUID) throws -> InventoryOperationModel? {
-        try context.fetch(FetchDescriptor<InventoryOperationModel>())
-            .first { $0.operationID == id }
+        var descriptor = FetchDescriptor<InventoryOperationModel>(
+            predicate: #Predicate { $0.operationID == id }
+        )
+        descriptor.fetchLimit = 1
+        return try context.fetch(descriptor).first
     }
 
     func pendingOperations() throws -> [InventoryOperationModel] {
-        try context.fetch(FetchDescriptor<InventoryOperationModel>())
-            .filter { $0.hubSequence == nil && $0.acknowledgedAt == nil }
-            .sorted { $0.clientCreatedAt < $1.clientCreatedAt }
+        let descriptor = FetchDescriptor<InventoryOperationModel>(
+            predicate: #Predicate { $0.hubSequence == nil && $0.acknowledgedAt == nil },
+            sortBy: [SortDescriptor(\.clientCreatedAt, order: .forward)]
+        )
+        return try context.fetch(descriptor)
     }
 
     func changes(after sequence: Int64) throws -> [InventoryOperationModel] {
-        try context.fetch(FetchDescriptor<InventoryOperationModel>())
+        let descriptor = FetchDescriptor<InventoryOperationModel>(
+            predicate: #Predicate { $0.hubSequence != nil },
+            sortBy: [SortDescriptor(\.hubSequence, order: .forward)]
+        )
+        return try context.fetch(descriptor)
             .filter { ($0.hubSequence ?? 0) > sequence }
-            .sorted { ($0.hubSequence ?? 0) < ($1.hubSequence ?? 0) }
     }
 
     func nextHubSequence() throws -> Int64 {
-        let maximum = try context.fetch(FetchDescriptor<InventoryOperationModel>())
-            .compactMap(\.hubSequence)
-            .max() ?? 0
+        var descriptor = FetchDescriptor<InventoryOperationModel>(
+            predicate: #Predicate { $0.hubSequence != nil },
+            sortBy: [SortDescriptor(\.hubSequence, order: .reverse)]
+        )
+        descriptor.fetchLimit = 1
+        let maximum = try context.fetch(descriptor).first?.hubSequence ?? 0
         return maximum + 1
     }
 
     func acknowledge(ids: Set<UUID>, at date: Date = .now) throws {
-        for operation in try context.fetch(FetchDescriptor<InventoryOperationModel>())
-            where ids.contains(operation.operationID) {
+        guard !ids.isEmpty else { return }
+        let descriptor = FetchDescriptor<InventoryOperationModel>(
+            predicate: #Predicate { $0.acknowledgedAt == nil }
+        )
+        for operation in try context.fetch(descriptor) where ids.contains(operation.operationID) {
             operation.acknowledgedAt = date
         }
         try context.save()

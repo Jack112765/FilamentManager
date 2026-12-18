@@ -7,11 +7,13 @@ struct ManualPrintJobView: View {
     @State private var errorMessage: String?
 
     let spools: [FilamentSpoolModel]
+    let slotNamesBySpoolID: [UUID: String]
     let submit: (ManualPrintJobDraft, FilamentAllocationEditorState, ManualPrintJobIntent) throws -> Void
 
     init(
         draft: ManualPrintJobDraft = ManualPrintJobDraft(),
         spools: [FilamentSpoolModel],
+        slotNamesBySpoolID: [UUID: String] = [:],
         submit: @escaping (
             ManualPrintJobDraft,
             FilamentAllocationEditorState,
@@ -21,6 +23,7 @@ struct ManualPrintJobView: View {
         _draft = State(initialValue: draft)
         _allocationModel = State(initialValue: FilamentAllocationEditorModel())
         self.spools = spools
+        self.slotNamesBySpoolID = slotNamesBySpoolID
         self.submit = submit
     }
 
@@ -52,7 +55,8 @@ struct ManualPrintJobView: View {
                         model: allocationModel,
                         spools: spools,
                         referenceTotalG: draft.estimatedWeightG,
-                        referenceTotalLabel: "任务总用量"
+                        referenceTotalLabel: "任务总用量",
+                        slotNamesBySpoolID: slotNamesBySpoolID
                     )
                 }
 
@@ -80,9 +84,13 @@ struct ManualPrintJobView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .formStyle(.grouped)
             .navigationTitle("手动添加任务")
+#if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+#endif
             .scrollDismissesKeyboard(.interactively)
+            .keyboardDismissToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }

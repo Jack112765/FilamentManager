@@ -14,8 +14,10 @@ final class LANSyncCoordinator {
     private(set) var queuedOperationCount = 0
     private(set) var authorizedPeers: Set<MCPeerID> = []
     private var receivedChunks: [UUID: [SyncChunk]] = [:]
+    private var chunkReceivedAt: [UUID: Date] = [:]
     private var pendingPairingCode: String?
     private var automaticSyncTask: Task<Void, Never>?
+    private var syncStartedAt: Date?
 
     init(
         role: SyncRole,
@@ -38,7 +40,9 @@ final class LANSyncCoordinator {
 
     func pair(with code: String, hub: DiscoveredHub) {
         pendingPairingCode = code
-        sendPairRequest(to: hub.peerID)
+        if peerSession.connectedPeers.contains(hub.peerID) {
+            sendPairRequest(to: hub.peerID)
+        }
     }
 
     func startAutomaticSync() {
@@ -46,10 +50,11 @@ final class LANSyncCoordinator {
         automaticSyncTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
-                guard let self else { return }
-                for peer in authorizedPeers where peerSession.connectedPeers.contains(peer) {
-                    synchronize(with: peer)
+                guard !Task.isCancelled, let self else { return }
+                if let startedAt = syncStartedAt, Date.now.timeIntervalSince(startedAt) < 30 {
+                    continue
                 }
+                synchronizeAll()
             }
         }
     }
@@ -59,8 +64,20 @@ final class LANSyncCoordinator {
         automaticSyncTask = nil
     }
 
+    func synchronizeAll() {
+        // 仅客户端主动发起同步；Mac Hub 端仅响应远端请求并维护队列统计
+        guard role == .client else {
+            updateQueueCount()
+            return
+        }
+        for peer in authorizedPeers where peerSession.connectedPeers.contains(peer) {
+            synchronize(with: peer)
+        }
+    }
+
     func synchronize(with peer: MCPeerID) {
-        guard authorizedPeers.contains(peer) else { return }
+        guard role == .client, authorizedPeers.contains(peer) else { return }
+        syncStartedAt = .now
         do {
             let pending = try engine.pendingOperations()
             queuedOperationCount = pending.count
@@ -76,6 +93,7 @@ final class LANSyncCoordinator {
                 )
             }
         } catch {
+            syncStartedAt = nil
             statusText = "同步失败：\(error.localizedDescription)"
         }
     }
@@ -83,6 +101,8 @@ final class LANSyncCoordinator {
     func forgetHub(_ hubName: String) {
         try? pairing.forgetHub(hubName: hubName)
         authorizedPeers.subtract(authorizedPeers.filter { $0.displayName == hubName })
+        engine.resetCheckpoint()
+        syncStartedAt = nil
         peerSession.disconnect()
         statusText = "未连接"
     }
@@ -96,6 +116,7 @@ final class LANSyncCoordinator {
             statusText = "正在连接"
         case .notConnected:
             authorizedPeers.remove(peer)
+            syncStartedAt = nil
             statusText = "未连接"
         @unknown default:
             statusText = "未知状态"
@@ -114,18 +135,42 @@ final class LANSyncCoordinator {
 
     private func receive(_ data: Data, from peer: MCPeerID) {
         do {
+            let now = Date.now
+            let expiredIDs = chunkReceivedAt.filter { now.timeIntervalSince($0.value) > 60 }.map(\.key)
+            for messageID in expiredIDs {
+                receivedChunks.removeValue(forKey: messageID)
+                chunkReceivedAt.removeValue(forKey: messageID)
+            }
+
             let envelope = try JSONDecoder.sync.decode(SyncEnvelope.self, from: data)
+            guard envelope.chunkCount > 0,
+                  envelope.chunkIndex >= 0,
+                  envelope.chunkIndex < envelope.chunkCount
+            else {
+                throw SyncChunkError.missingChunk
+            }
+            if !authorizedPeers.contains(peer) {
+                guard (envelope.kind == .pairRequest || envelope.kind == .pairResponse),
+                      envelope.chunkCount == 1
+                else { return }
+            }
+
             let chunk = SyncChunk(
                 messageID: envelope.messageID,
                 index: envelope.chunkIndex,
                 count: envelope.chunkCount,
                 payload: envelope.payload
             )
+            if chunkReceivedAt[envelope.messageID] == nil {
+                chunkReceivedAt[envelope.messageID] = now
+            }
             receivedChunks[envelope.messageID, default: []].append(chunk)
             guard receivedChunks[envelope.messageID]?.count == envelope.chunkCount else { return }
+            chunkReceivedAt.removeValue(forKey: envelope.messageID)
             let payload = try SyncChunker.reassemble(receivedChunks.removeValue(forKey: envelope.messageID) ?? [])
             try handle(kind: envelope.kind, payload: payload, peer: peer)
         } catch {
+            syncStartedAt = nil
             statusText = "协议错误：\(error.localizedDescription)"
         }
     }
@@ -134,7 +179,10 @@ final class LANSyncCoordinator {
         if kind == .pairRequest, role == .hub {
             let request = try JSONDecoder.sync.decode(PairRequestDTO.self, from: payload)
             let response = pairing.evaluate(request)
-            if response.accepted { authorizedPeers.insert(peer) }
+            if response.accepted {
+                authorizedPeers.insert(peer)
+                statusText = "已配对 \(peer.displayName)"
+            }
             try send(kind: .pairResponse, value: response, to: peer)
             return
         }
@@ -153,6 +201,8 @@ final class LANSyncCoordinator {
         switch (role, kind) {
         case (.hub, .snapshotRequest):
             try send(kind: .snapshot, value: engine.makeSnapshot(), to: peer)
+            lastSyncAt = .now
+            statusText = "已向 \(peer.displayName) 发送全量数据"
         case (.client, .snapshot):
             try engine.applySnapshot(JSONDecoder.sync.decode(SyncSnapshot.self, from: payload))
             finishSync()
@@ -167,6 +217,8 @@ final class LANSyncCoordinator {
                 ),
                 to: peer
             )
+            lastSyncAt = .now
+            statusText = incoming.isEmpty ? "已与 \(peer.displayName) 对齐" : "已接收 \(peer.displayName) 的 \(incoming.count) 条变更"
         case (.client, .acknowledgment):
             let ack = try JSONDecoder.sync.decode(AcknowledgmentDTO.self, from: payload)
             try engine.acknowledge(ack)
@@ -185,6 +237,8 @@ final class LANSyncCoordinator {
                 value: ChangesDTO(operations: changes, latestHubSequence: latest),
                 to: peer
             )
+            lastSyncAt = .now
+            statusText = changes.isEmpty ? "已与 \(peer.displayName) 同步" : "已向 \(peer.displayName) 下发 \(changes.count) 条变更"
         case (.client, .changes):
             try engine.applyChanges(JSONDecoder.sync.decode(ChangesDTO.self, from: payload))
             finishSync()
@@ -217,6 +271,7 @@ final class LANSyncCoordinator {
     }
 
     private func finishSync() {
+        syncStartedAt = nil
         lastSyncAt = .now
         statusText = "同步完成"
         updateQueueCount()

@@ -31,10 +31,20 @@ actor MoonrakerHTTPClient {
     private let session: URLSession
     private let apiKey: String?
 
+    static let sharedLocalSession: URLSession = makeLocalSession()
+
+    static func makeLocalSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 8
+        configuration.timeoutIntervalForResource = 12
+        configuration.connectionProxyDictionary = [:]
+        return URLSession(configuration: configuration)
+    }
+
     init(
         connection: MoonrakerConnection,
         apiKey: String? = nil,
-        session: URLSession = .shared
+        session: URLSession = MoonrakerHTTPClient.sharedLocalSession
     ) {
         self.connection = connection
         self.apiKey = apiKey
@@ -49,12 +59,40 @@ actor MoonrakerHTTPClient {
         try await get(path: "/printer/objects/list")
     }
 
-    private func get<Response: Decodable>(path: String) async throws -> Response {
+    func boxStatus() async throws -> MoonrakerBoxQueryResponse {
+        try await get(
+            path: "/printer/objects/query",
+            queryItems: [
+                URLQueryItem(name: "box", value: nil),
+                URLQueryItem(name: "filament_rack", value: nil)
+            ]
+        )
+    }
+
+    func recentHistory(limit: Int = 20) async throws -> MoonrakerHistoryListResponse {
+        let clamped = min(max(limit, 1), 100)
+        return try await get(
+            path: "/server/history/list",
+            queryItems: [URLQueryItem(name: "limit", value: String(clamped))]
+        )
+    }
+
+    private func get<Response: Decodable>(
+        path: String,
+        queryItems: [URLQueryItem]? = nil
+    ) async throws -> Response {
         guard let baseURL = connection.httpBaseURL,
-              let url = URL(string: path, relativeTo: baseURL)
+              var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
         else { throw MoonrakerClientError.invalidAddress }
+        components.path = path
+        components.queryItems = queryItems
+        guard let url = components.url else { throw MoonrakerClientError.invalidAddress }
         let policyPath = url.path
-        guard ReadOnlyEndpointPolicy.isAllowed(method: "GET", path: policyPath) else {
+        guard ReadOnlyEndpointPolicy.isAllowed(
+            method: "GET",
+            path: policyPath,
+            queryItems: queryItems
+        ) else {
             throw MoonrakerClientError.disallowedRequest(policyPath)
         }
         var request = URLRequest(url: url)

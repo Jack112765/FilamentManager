@@ -28,11 +28,7 @@ struct ManualPrintJobDraft: Identifiable, Equatable, Sendable {
     }
 
     var estimatedWeightG: Decimal? {
-        let normalized = estimatedWeightText
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: ".")
-        guard !normalized.isEmpty,
-              let value = Decimal(string: normalized, locale: Locale(identifier: "en_US_POSIX")),
+        guard let value = DecimalFormatting.parseInput(estimatedWeightText),
               value >= 0
         else { return nil }
         return value

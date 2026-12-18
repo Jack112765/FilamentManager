@@ -207,6 +207,89 @@ struct SyncEngineTests {
         #expect(try hubJobs.usages(jobID: syncedJob.id).first?.spoolID == spool.id)
         #expect(try hubJobs.usages(jobID: syncedJob.id).first?.estimatedWeightG == 6)
     }
+
+    @Test("重置同步游标会将客户端序列号归零")
+    func resetCheckpointClearsClientHubSequence() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let client = SyncEngine(role: .client, context: container.mainContext, deviceID: UUID())
+        try client.applySnapshot(
+            SyncSnapshot(
+                spools: [],
+                templates: [],
+                slots: [],
+                jobs: [],
+                latestHubSequence: 9
+            )
+        )
+        #expect(client.lastHubSequence == 9)
+
+        client.resetCheckpoint()
+
+        #expect(client.lastHubSequence == 0)
+    }
+
+    @Test("待确认任务修改颜色模式会随增量操作同步至中心")
+    func pendingColorModeChangeSynchronizesIncrementally() throws {
+        let sourceContainer = try ModelContainerFactory.makeInMemory()
+        let hubContainer = try ModelContainerFactory.makeInMemory()
+        let deviceID = UUID()
+        let inventory = InventoryRepository(context: sourceContainer.mainContext, deviceID: deviceID)
+        let jobs = JobRepository(context: sourceContainer.mainContext, deviceID: deviceID)
+        let spool = try inventory.createSpool(.draftSample, operationID: UUID())
+        let job = try jobs.upsertJob(
+            PrintJobDraft(
+                printerID: UUID(),
+                externalJobKey: "mode-change-job",
+                filename: "mode-change.3mf",
+                status: .complete,
+                startedAt: .now,
+                endedAt: .now,
+                printDurationSeconds: 60,
+                totalFilamentLengthMM: nil,
+                totalEstimatedWeightG: 12,
+                importState: .pendingConfirmation,
+                colorMode: .single
+            ),
+            operationID: UUID()
+        )
+        try jobs.savePendingAllocations(
+            jobID: job.id,
+            mode: .multi,
+            allocations: [FilamentAllocation(slotIndex: 0, spoolID: spool.id, weightG: 8)]
+        )
+        let client = SyncEngine(role: .client, context: sourceContainer.mainContext, deviceID: deviceID)
+        let hub = SyncEngine(role: .hub, context: hubContainer.mainContext, deviceID: UUID())
+
+        _ = try hub.receiveClientOperations(client.pendingOperations())
+
+        let hubJobs = JobRepository(context: hubContainer.mainContext)
+        let syncedJob = try #require(hubJobs.recentJobs().first)
+        #expect(syncedJob.colorMode == .multi)
+    }
+
+    @Test("侧边栏分组标识与自身一致以保证 macOS 选中切换正常")
+    func appSectionIdentifierMatchesSelf() {
+        #expect(!AppSection.allCases.isEmpty)
+        for section in AppSection.allCases {
+            #expect(section.id == section)
+        }
+    }
+
+    @Test("Hub 端协调器调用 synchronizeAll 不会主动发起同步或累积队列")
+    func hubCoordinatorSynchronizeAllIsNoOp() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let coordinator = LANSyncCoordinator(
+            role: .hub,
+            peerSession: PeerSession(displayName: "MacHub"),
+            pairing: PairingService(),
+            engine: SyncEngine(role: .hub, context: container.mainContext, deviceID: UUID())
+        )
+
+        #expect(coordinator.queuedOperationCount == 0)
+        coordinator.synchronizeAll()
+        #expect(coordinator.queuedOperationCount == 0)
+        #expect(coordinator.lastSyncAt == nil)
+    }
 }
 
 private extension SpoolDTO {

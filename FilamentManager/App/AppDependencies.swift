@@ -18,12 +18,13 @@ final class AppDependencies {
     let peerSession: PeerSession
     let syncEngine: SyncEngine
     let syncCoordinator: LANSyncCoordinator
-    let printerController: PrinterConnectionController?
+    let printerController: PrinterConnectionController
 #if os(macOS)
     let hubAdvertiser: MacHubAdvertiser
 #else
     let hubBrowser: MobileHubBrowser
 #endif
+    private(set) var localDataRevision: Int = 0
     private var servicesStarted = false
 
     private init(modelContainer: ModelContainer) {
@@ -35,6 +36,7 @@ final class AppDependencies {
         operationRepository = OperationRepository(context: context)
         cfsSlotService = CFSSlotService(context: context)
         pairingService = PairingService()
+        printerController = PrinterConnectionController()
         let displayName: String
 #if os(macOS)
         displayName = Host.current().localizedName ?? "耗材管家 Mac"
@@ -45,7 +47,6 @@ final class AppDependencies {
 #if os(macOS)
         syncEngine = SyncEngine(role: .hub, context: context, deviceID: DeviceIdentity.current)
         hubAdvertiser = MacHubAdvertiser(peerSession: peerSession)
-        printerController = PrinterConnectionController()
         syncCoordinator = LANSyncCoordinator(
             role: .hub,
             peerSession: peerSession,
@@ -55,7 +56,6 @@ final class AppDependencies {
 #else
         syncEngine = SyncEngine(role: .client, context: context, deviceID: DeviceIdentity.current)
         hubBrowser = MobileHubBrowser(peerSession: peerSession)
-        printerController = nil
         syncCoordinator = LANSyncCoordinator(
             role: .client,
             peerSession: peerSession,
@@ -77,6 +77,11 @@ final class AppDependencies {
         AppDependencies(modelContainer: try ModelContainerFactory.makeInMemory())
     }
 
+    func notifyLocalDataChanged() {
+        localDataRevision &+= 1
+        syncCoordinator.synchronizeAll()
+    }
+
     func startServices() {
         guard !servicesStarted else { return }
         servicesStarted = true
@@ -93,11 +98,11 @@ final class AppDependencies {
         servicesStarted = false
 #if os(macOS)
         hubAdvertiser.stop()
-        printerController?.disconnect()
 #else
         hubBrowser.stop()
         syncCoordinator.stopAutomaticSync()
 #endif
+        printerController.disconnect()
         peerSession.disconnect()
     }
 }

@@ -25,6 +25,69 @@ struct DomainRulesTests {
         )
     }
 
+    @Test("数值格式化不含千位分隔符且正确解析小数与千位分组")
+    func decimalFormattingAvoidsGroupingAndPreservesScale() {
+        #expect(DecimalFormatting.plainString(1_000) == "1000")
+        #expect(DecimalFormatting.plainString(Decimal(string: "438.25")!) == "438.25")
+        #expect(DecimalFormatting.plainDoubleString(1_000.0) == "1000")
+
+        let enUS = Locale(identifier: "en_US")
+        let zhCN = Locale(identifier: "zh_CN")
+        let deDE = Locale(identifier: "de_DE")
+        let posix = Locale(identifier: "en_US_POSIX")
+        let allLocales = [enUS, zhCN, deDE, posix]
+
+        // 单逗号 3 位千位分组：非逗号小数 Locale 解析为千位，de_DE 保留小数逗号语义
+        for locale in [enUS, zhCN, posix] {
+            #expect(DecimalFormatting.parseInput("1,000", locale: locale) == 1_000)
+            #expect(DecimalFormatting.parseInput("-1,000", locale: locale) == -1_000)
+        }
+        #expect(DecimalFormatting.parseInput("1,000", locale: deDE) == 1)
+
+        // 首位为 0 的单逗号输入在所有 Locale 下都必须解析为小数
+        for locale in allLocales {
+            #expect(DecimalFormatting.parseInput("0,125", locale: locale) == Decimal(string: "0.125"))
+            #expect(DecimalFormatting.parseInput("12,5", locale: locale) == Decimal(string: "12.5"))
+            #expect(DecimalFormatting.parseInput("1,23", locale: locale) == Decimal(string: "1.23"))
+            #expect(DecimalFormatting.parseInput("1,234.5", locale: locale) == Decimal(string: "1234.5"))
+            #expect(DecimalFormatting.parseInput("1,000.00", locale: locale) == 1_000)
+            #expect(DecimalFormatting.parseInput("1,000,000", locale: locale) == 1_000_000)
+            #expect(DecimalFormatting.parseInput("1.234,5", locale: locale) == Decimal(string: "1234.5"))
+            #expect(DecimalFormatting.parseInput(" 1000 ", locale: locale) == 1_000)
+            #expect(DecimalFormatting.parseInput("1 000", locale: locale) == 1_000)
+            #expect(DecimalFormatting.parseInput("1\u{00A0}000", locale: locale) == 1_000)
+            #expect(DecimalFormatting.parseInput("1\u{202F}000", locale: locale) == 1_000)
+            #expect(DecimalFormatting.parseInput("-10", locale: locale) == -10)
+
+            // 非法格式及 Foundation 前缀截断陷阱全部返回 nil
+            #expect(DecimalFormatting.parseInput("1.2.3", locale: locale) == nil)
+            #expect(DecimalFormatting.parseInput("1.234.5", locale: locale) == nil)
+            #expect(DecimalFormatting.parseInput("1,23,456", locale: locale) == nil)
+            #expect(DecimalFormatting.parseInput("1,,000", locale: locale) == nil)
+            #expect(DecimalFormatting.parseInput("", locale: locale) == nil)
+            #expect(DecimalFormatting.parseInput("   ", locale: locale) == nil)
+            #expect(DecimalFormatting.parseInput("abc", locale: locale) == nil)
+            #expect(DecimalFormatting.parseInput("100g", locale: locale) == nil)
+            #expect(DecimalFormatting.parseInput("1,", locale: locale) == nil)
+        }
+    }
+
+    @Test("按耗材长度和文件名推断材质密度估算克数")
+    func estimatesGramsFromLengthAndFilename() {
+        let pla = FilamentWeightEstimator.estimatedGrams(
+            lengthMM: 3_250.34,
+            filename: "结构07.stl_PLA_40m48s.gcode"
+        )
+        #expect(pla == Decimal(string: "9.7"))
+
+        let petg = FilamentWeightEstimator.estimatedGrams(
+            lengthMM: 1_000,
+            filename: "bracket_PETG_30m.gcode"
+        )
+        #expect(petg == Decimal(string: "3.1"))
+        #expect(FilamentWeightEstimator.estimatedGrams(lengthMM: 0, filename: "a.gcode") == nil)
+    }
+
 }
 
 @Suite("打印任务耗材分配规则")
